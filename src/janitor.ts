@@ -48,44 +48,48 @@ export async function janitor(): Promise<{
   const runnersByName = new Map(runners.map((r) => [r.name, r]));
   const instances = allInstances.filter((i) => i.state === "pending" || i.state === "running");
 
-  const toTerminate: string[] = [];
-  const idle: string[] = [];
+  const jobs = jobStore(config.JOBS_TABLE);
+  const terminated: string[] = [];
   // Registrations deleted because their runner sat idle.
   const released: string[] = [];
+  const failures: string[] = [];
+  // Terminates one instance or MicroVM. A failure leaves the others' turn
+  // unaffected and is thrown once the janitor has done the rest of its work.
+  const terminate = async (id: string) => {
+    try {
+      if (isMicrovmId(id)) await terminateMicrovms(microvms, [id]);
+      else await terminateInstances(ec2, [id]);
+      terminated.push(id);
+    } catch (err) {
+      log("failed to terminate a runner", { id, error: errorMessage(err) });
+      failures.push(`${id}: ${errorMessage(err)}`);
+    }
+  };
+  // Each runner is finished before the next one starts. A MicroVM can only be
+  // found through its registration, so a janitor that stopped after deleting
+  // many registrations would leave their MicroVMs running until MaxMinutes.
   for (const inst of instances) {
     const age = now - inst.launchTime.getTime();
     const runner = inst.runnerName === undefined ? undefined : runnersByName.get(inst.runnerName);
     if (age > maxMs) {
-      toTerminate.push(inst.instanceId);
       log("terminating instance past max lifetime", { ...inst, ageMinutes: Math.round(age / 60_000) });
+      await terminate(inst.instanceId);
     } else if (age > idleMs && !runner?.busy) {
       if (inst.runnerName !== undefined && !(await releaseIdleRunner(gh, inst.runnerName))) continue;
       if (runner) released.push(runner.name);
-      toTerminate.push(inst.instanceId);
-      idle.push(inst.instanceId);
       log("terminating idle instance", { ...inst, ageMinutes: Math.round(age / 60_000), runnerStatus: runner?.status ?? "missing" });
+      await terminate(inst.instanceId);
+      // Counts the runner against the job it was launched for. The reconciler
+      // stops launching for a job whose runners keep going unused. A runner
+      // that failed to terminate is not counted.
+      const jobId = parseRunnerName(config.RUNNER_PREFIX, inst.runnerName ?? "")?.jobId;
+      if (jobId === undefined || !terminated.includes(inst.instanceId)) continue;
+      await jobs.recordIdleRunner(jobId).catch((e) => log("failed to record idle runner", { jobId, error: errorMessage(e) }));
     }
-  }
-  await terminateInstances(
-    ec2,
-    toTerminate.filter((id) => !isMicrovmId(id)),
-  );
-  await terminateMicrovms(
-    microvms,
-    toTerminate.filter((id) => isMicrovmId(id)),
-  );
-
-  // Counts each idle runner against the job it was launched for. The
-  // reconciler stops launching for a job whose runners keep going unused.
-  const jobs = jobStore(config.JOBS_TABLE);
-  for (const inst of instances.filter((i) => idle.includes(i.instanceId))) {
-    const jobId = parseRunnerName(config.RUNNER_PREFIX, inst.runnerName ?? "")?.jobId;
-    if (jobId === undefined) continue;
-    await jobs.recordIdleRunner(jobId).catch((e) => log("failed to record idle runner", { jobId, error: errorMessage(e) }));
   }
 
   // Instances terminated above count as ended.
-  const afterTermination = allInstances.map((i) => (toTerminate.includes(i.instanceId) ? { ...i, state: "shutting-down" } : i));
+  const afterTermination = allInstances.map((i) => (terminated.includes(i.instanceId) ? { ...i, state: "shutting-down" } : i));
   const registrations = runners.filter((r) => !released.includes(r.name));
   const stale = classifyRunners({ prefix: config.RUNNER_PREFIX, registrations, instances: afterTermination, now, graceMs: LAUNCH_GRACE_MS })
     .filter(({ state }) => state === "stale")
@@ -108,13 +112,14 @@ export async function janitor(): Promise<{
 
   log("janitor done", {
     instances: instances.length,
-    terminated: toTerminate.length,
+    terminated: terminated.length,
     idleRunnersReleased: released.length,
     staleRunnersRemoved: stale.length,
     launchTemplateVersionsDeleted: deletedVersions.length,
     microvmImage,
   });
-  return { terminated: toTerminate, removedRunners: [...released, ...stale.map((r) => r.name)], deletedVersions, microvmImage };
+  if (failures.length > 0) throw new Error(`Failed to terminate ${failures.length} runners: ${failures.join("; ")}`);
+  return { terminated, removedRunners: [...released, ...stale.map((r) => r.name)], deletedVersions, microvmImage };
 }
 
 // Deletes an idle runner's registration, so GitHub can no longer give the

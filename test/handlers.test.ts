@@ -1004,8 +1004,8 @@ test("janitor terminates idle and expired instances and removes stale registrati
   expect(table.get(4)?.idleRunners).toBe(0);
   expect(result.removedRunners.sort()).toEqual([idle, gone, orphaned].sort());
   expect(result.deletedVersions).toEqual(["9"]);
-  const terminate = awsCalls.find((c) => c.name === "TerminateInstancesCommand")!;
-  expect(terminate.input.InstanceIds.sort()).toEqual(["i-idle", "i-old"]);
+  const ended = awsCalls.filter((c) => c.name === "TerminateInstancesCommand").flatMap((c) => c.input.InstanceIds);
+  expect(ended.sort()).toEqual(["i-idle", "i-old"]);
 });
 
 // A runner launched for job 3 half an hour ago, past IdleMinutes, with its instance still running.
@@ -1037,6 +1037,20 @@ test("janitor keeps a runner that takes a job after the runner list was read", a
 test("janitor terminates an old instance whose runner GitHub does not know", async () => {
   idleRunner();
   expect((await janitor()).terminated).toEqual(["i-3"]);
+});
+
+test("janitor terminates and counts the remaining idle runners when one fails to terminate, then reports the failure", async () => {
+  const idle = (jobId: number) => instance(`i-${jobId}`, "running", 30, runnerName(PREFIX, jobId, Date.now() - 30 * 60_000));
+  const working = ec2With({ instances: [idle(3), idle(4)] });
+  ec2Handler = (name, input) => {
+    if (name === "TerminateInstancesCommand" && input.InstanceIds.includes("i-3")) throw new Error("EC2 is unavailable");
+    return working(name, input);
+  };
+  queuedRow(3, ["ec2"]);
+  queuedRow(4, ["ec2"]);
+  await expect(janitor()).rejects.toThrow("i-3: EC2 is unavailable");
+  expect(table.get(3)?.idleRunners).toBe(0);
+  expect(table.get(4)?.idleRunners).toBe(1);
 });
 
 // ---- MicroVM runners ----
