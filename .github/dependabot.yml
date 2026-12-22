@@ -1,0 +1,27 @@
+# Opens weekly pull requests for outdated npm packages and GitHub Actions. Each
+# ecosystem's updates arrive in one pull request, which CI checks.
+#
+# Three versions are outside Dependabot's reach and need updating by hand:
+# cfn-lint and Bun in package.json, and the DynamoDB Local image in
+# test/integration/jobs.integration.ts.
+version: 2
+updates:
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      packages:
+        patterns: ["*"]
+    ignore:
+      # The major version follows the Node.js version of the Lambda runtime.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
