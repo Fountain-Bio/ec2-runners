@@ -13,14 +13,14 @@
     "lint:template": "uvx cfn-lint@1.57.2 template.yaml --ignore-checks W3002 --regions us-west-2"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "3.1166.0",
-    "@aws-sdk/client-ec2": "3.1166.0",
-    "@aws-sdk/client-lambda": "3.1166.0",
-    "@aws-sdk/client-lambda-microvms": "3.1166.0",
-    "@aws-sdk/client-s3": "3.1166.0",
-    "@aws-sdk/client-secrets-manager": "3.1166.0",
-    "@aws-sdk/client-sns": "3.1166.0",
-    "@aws-sdk/lib-dynamodb": "3.1166.0",
+    "@aws-sdk/client-dynamodb": "3.1195.0",
+    "@aws-sdk/client-ec2": "3.1195.0",
+    "@aws-sdk/client-lambda": "3.1195.0",
+    "@aws-sdk/client-lambda-microvms": "3.1195.0",
+    "@aws-sdk/client-s3": "3.1195.0",
+    "@aws-sdk/client-secrets-manager": "3.1195.0",
+    "@aws-sdk/client-sns": "3.1195.0",
+    "@aws-sdk/lib-dynamodb": "3.1195.0",
     "@octokit/auth-app": "8.3.1",
     "@octokit/plugin-retry": "8.1.1",
     "@octokit/plugin-throttling": "11.0.5",
@@ -28,7 +28,7 @@
     "@octokit/rest": "22.0.1",
     "@octokit/webhooks-methods": "6.0.0",
     "bottleneck": "2.19.5",
-    "zod": "4.6.5"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@octokit/openapi-webhooks-types": "12.2.0",
