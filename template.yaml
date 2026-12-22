@@ -852,8 +852,10 @@ Resources:
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
-  # Counts MicroVM jobs that got an EC2 runner because no MicroVM launched. The
-  # jobs still run, so this alarm is the only sign that MicroVMs stopped working.
+  # Counts MicroVM launches that failed, after each of which the reconciler tries
+  # an EC2 runner. The jobs still run, so this alarm is the only sign that
+  # MicroVMs stopped working. A job whose EC2 launch fails too is retried and
+  # counts once per attempt.
   MicrovmFallbackMetric:
     Type: AWS::Logs::MetricFilter
     Properties:
@@ -870,8 +872,8 @@ Resources:
     Properties:
       AlarmName: !Sub ${AWS::StackName}-microvm-fallbacks
       AlarmDescription: >-
-        Several MicroVM launches failed, and their jobs got EC2 runners, which
-        start more slowly. Read "MicroVM launch failed" in
+        Several MicroVM launches failed, and the reconciler launched EC2 runners,
+        which start more slowly, in their place. Read "MicroVM launch failed" in
         /aws/lambda/<stack>-reconciler for the reason, such as a full MicroVM
         memory quota or an image that has not finished building.
       Namespace: !Sub EC2Runners/${AWS::StackName}

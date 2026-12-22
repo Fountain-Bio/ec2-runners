@@ -199,6 +199,14 @@ Object.assign(globalThis, {
       // A lookup by name also finds a runner the paginated list missed.
       responseBody = { ...responseBody, runners: name === null ? runners : [...runners, ...unlisted].filter((r) => r.name === name) };
     }
+    // GitHub's created filter compares the run's original creation time, for a re-run too.
+    const createdSince = new URLSearchParams(search).get("created")?.replace(">=", "");
+    if (createdSince && responseBody?.workflow_runs) {
+      responseBody = {
+        ...responseBody,
+        workflow_runs: responseBody.workflow_runs.filter((r: { created_at: string }) => r.created_at >= createdSince),
+      };
+    }
     const res = route
       ? new Response(status === 204 ? null : typeof responseBody === "string" ? responseBody : JSON.stringify(responseBody), {
           status,

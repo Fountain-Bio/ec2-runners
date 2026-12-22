@@ -50,7 +50,7 @@ const DEFAULT_HOLD_MS = 5 * 60_000;
 // setting and the runner tarball lookup.
 const CACHE_MS = 60 * 60_000;
 // GitHub fails a job that has waited this long for a runner, so the backfill
-// looks only at workflow runs created within it.
+// looks only at workflow runs started within it.
 const QUEUE_LIMIT_MS = 24 * 60 * 60_000;
 // GitHub's job API can answer 404 for a job in the first seconds after the job
 // is queued. A job queued more recently than NOT_FOUND_GRACE_MS that answers
