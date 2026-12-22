@@ -138,11 +138,16 @@ async function releaseIdleRunner(gh: GitHubClient, name: string): Promise<boolea
       log("kept a runner that took a job", { name });
       return false;
     }
-    if (runner) await gh.deleteRunner(runner.id);
+    if (runner) {
+      await gh.deleteRunner(runner.id).catch((err) => {
+        // A 404 means the registration went away after the lookup, so no job
+        // can reach the runner. A lookup that answers 404 is different: GitHub
+        // also sends it when the app has lost access, so it keeps the runner.
+        if (!isGitHubError(err, 404)) throw err;
+      });
+    }
     return true;
   } catch (err) {
-    // The registration went away after the lookup, so no job can reach the runner.
-    if (isGitHubError(err, 404)) return true;
     log("kept an idle runner whose registration was not deleted", { name, error: errorMessage(err) });
     return false;
   }

@@ -193,7 +193,7 @@ Object.assign(globalThis, {
     }
     const deleted = /^DELETE \/orgs\/example-org\/actions\/runners\/(\d+)$/.exec(key);
     if (deleted && status === 204) registered = registered.filter((r) => r.id !== Number(deleted[1]));
-    if (key === "GET /orgs/example-org/actions/runners" && responseBody) {
+    if (key === "GET /orgs/example-org/actions/runners" && responseBody?.runners) {
       const name = new URLSearchParams(search).get("name");
       const runners = [...responseBody.runners, ...registered];
       // A lookup by name also finds a runner the paginated list missed.
@@ -1060,6 +1060,13 @@ test("janitor keeps a runner that takes a job after the runner list was read", a
   const result = await janitor();
   expect(result).toMatchObject({ terminated: [], removedRunners: [] });
   expect(table.get(3)?.idleRunners).toBe(0);
+});
+
+test("janitor keeps a runner when GitHub answers the lookup by name with 404", async () => {
+  unlisted = [registration(3, idleRunner(), ["ec2"], true)];
+  // The app loses access between reading the list and looking the runner up.
+  ghRoutes["GET /orgs/example-org/actions/runners"] = [{ body: { total_count: 0, runners: [] } }, { status: 404, body: { message: "Not Found" } }];
+  expect((await janitor()).terminated).toEqual([]);
 });
 
 test("janitor terminates an old instance whose runner GitHub does not know", async () => {
