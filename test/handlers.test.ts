@@ -1050,13 +1050,13 @@ test("janitor keeps a busy runner that the paginated runner list missed", async 
   expect(table.get(3)?.idleRunners).toBe(0);
 });
 
-test("janitor keeps a runner that takes a job after the runner list was read", async () => {
+test.each([
+  ["GitHub refuses to delete it because it took a job", 422],
+  ["the app loses access before it is deleted", 404],
+])("janitor keeps an idle runner when %s", async (_, status) => {
   const name = idleRunner();
   ghRoutes["GET /orgs/example-org/actions/runners"] = { body: { total_count: 1, runners: [registration(3, name, ["ec2"])] } };
-  ghRoutes["DELETE /orgs/example-org/actions/runners/3"] = {
-    status: 422,
-    body: { message: `Bad request - Runner ${name} is currently running a job and cannot be deleted.` },
-  };
+  ghRoutes["DELETE /orgs/example-org/actions/runners/3"] = { status, body: { message: "refused" } };
   const result = await janitor();
   expect(result).toMatchObject({ terminated: [], removedRunners: [] });
   expect(table.get(3)?.idleRunners).toBe(0);
@@ -1194,12 +1194,9 @@ test("reconciler terminates the MicroVM and falls back to EC2 when labelling its
   expect(fleetCalls()).toHaveLength(1);
 });
 
-test("reconciler keeps a MicroVM that took a job before labelling its registration failed", async () => {
+test.each([422, 404])("reconciler keeps a MicroVM it cannot label when deleting its registration answers %i", async (status) => {
   ghRoutes["POST /orgs/example-org/actions/runners/1001/labels"] = { status: 422, body: { message: "Validation Failed" } };
-  ghRoutes["DELETE /orgs/example-org/actions/runners/1001"] = {
-    status: 422,
-    body: { message: "Bad request - Runner is currently running a job and cannot be deleted." },
-  };
+  ghRoutes["DELETE /orgs/example-org/actions/runners/1001"] = { status, body: { message: "refused" } };
   queuedRow(555, ["microvm"]);
   githubJob("example-org/app", 555);
 

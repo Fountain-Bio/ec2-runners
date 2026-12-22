@@ -463,7 +463,8 @@ async function launchForJob(config: ReconcilerConfig, gh: GitHubClient, job: Que
 // neither a registration nor a MicroVM behind, unless the runner may already
 // have a job: it connects before it is labelled. GitHub refuses to delete the
 // registration of a runner with a job, so a MicroVM whose registration cannot
-// be deleted is kept and counts as launched. It ends after its job.
+// be deleted, for whatever reason, is kept and counts as launched. It ends
+// after its job, or after MAX_MINUTES when it never gets one.
 async function launchMicrovmForJob(config: ReconcilerConfig, gh: GitHubClient, job: QueuedJob): Promise<void> {
   const name = runnerName(config.RUNNER_PREFIX, job.jobId);
   const jit = await gh.generateJitConfig({ name, labels: job.labels, runnerGroupId: config.RUNNER_GROUP_ID, workFolder: RUNNER_WORK_DIR });
@@ -482,7 +483,7 @@ async function launchMicrovmForJob(config: ReconcilerConfig, gh: GitHubClient, j
       () => true,
       (e) => {
         log("failed to delete runner after launch error", { name, error: errorMessage(e) });
-        return isGitHubError(e, 404);
+        return false;
       },
     );
     if (microvmId && !deleted) {

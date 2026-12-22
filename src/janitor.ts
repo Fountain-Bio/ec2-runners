@@ -10,7 +10,7 @@ import { alert } from "./alerts.ts";
 import { github } from "./app-secret.ts";
 import { janitorConfig, type JanitorConfig } from "./config.ts";
 import { deleteStaleLaunchTemplateVersions, listRunnerInstances, terminateInstances } from "./ec2.ts";
-import { isGitHubError, type GitHubClient } from "./github.ts";
+import type { GitHubClient } from "./github.ts";
 import { jobStore } from "./jobs.ts";
 import { errorMessage, log } from "./log.ts";
 import { describeMicrovmRunners, isMicrovmId, terminateMicrovms } from "./microvm.ts";
@@ -129,8 +129,9 @@ export async function janitor(): Promise<{
 // another one out of the result, and a runner can take a job after it was
 // listed. This therefore looks the runner up by name first, and leaves the
 // runner alone when it is busy, when GitHub refuses the deletion (as it does
-// for a runner that is running a job), or when GitHub does not answer. The next
-// janitor run judges that runner again.
+// for a runner that is running a job), or when a request fails. A 404 counts as
+// a failure too, since GitHub also sends it when the app has lost access. The
+// next janitor run judges that runner again.
 async function releaseIdleRunner(gh: GitHubClient, name: string): Promise<boolean> {
   try {
     const runner = await gh.findRunner(name);
@@ -138,14 +139,7 @@ async function releaseIdleRunner(gh: GitHubClient, name: string): Promise<boolea
       log("kept a runner that took a job", { name });
       return false;
     }
-    if (runner) {
-      await gh.deleteRunner(runner.id).catch((err) => {
-        // A 404 means the registration went away after the lookup, so no job
-        // can reach the runner. A lookup that answers 404 is different: GitHub
-        // also sends it when the app has lost access, so it keeps the runner.
-        if (!isGitHubError(err, 404)) throw err;
-      });
-    }
+    if (runner) await gh.deleteRunner(runner.id);
     return true;
   } catch (err) {
     log("kept an idle runner whose registration was not deleted", { name, error: errorMessage(err) });
