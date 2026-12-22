@@ -215,6 +215,14 @@ export class GitHubClient {
     return runners.filter((r) => r.name.startsWith(namePrefix));
   }
 
+  // Looks up one runner registration by its exact name. Undefined when GitHub
+  // has no runner with that name.
+  async findRunner(name: string) {
+    const gh = await this.octokit();
+    const { data } = await gh.rest.actions.listSelfHostedRunnersForOrg({ org: this.org, name, per_page: 100 });
+    return data.runners.find((r) => r.name === name);
+  }
+
   // Adds custom labels to a registration, such as the microvm-id label that
   // links a MicroVM runner to its MicroVM.
   async addRunnerLabels(runnerId: number, labels: string[]): Promise<void> {

@@ -161,6 +161,8 @@ let ghRoutes: Record<string, Route | Route[]> = {};
 // runners an earlier pass registered.
 type Registered = { id: number; name: string; busy: boolean; status: string; labels: { name: string }[] };
 let registered: Registered[] = [];
+// Runners that GitHub knows but the paginated runner list leaves out.
+let unlisted: Registered[] = [];
 Object.assign(globalThis, {
   fetch: async (url: string, init: RequestInit = {}) => {
     const { pathname, search } = new URL(url);
@@ -188,7 +190,10 @@ Object.assign(globalThis, {
     const deleted = /^DELETE \/orgs\/example-org\/actions\/runners\/(\d+)$/.exec(key);
     if (deleted && status === 204) registered = registered.filter((r) => r.id !== Number(deleted[1]));
     if (key === "GET /orgs/example-org/actions/runners" && responseBody) {
-      responseBody = { ...responseBody, runners: [...responseBody.runners, ...registered] };
+      const name = new URLSearchParams(search).get("name");
+      const runners = [...responseBody.runners, ...registered];
+      // A lookup by name also finds a runner the paginated list missed.
+      responseBody = { ...responseBody, runners: name === null ? runners : [...runners, ...unlisted].filter((r) => r.name === name) };
     }
     const res = route
       ? new Response(status === 204 ? null : typeof responseBody === "string" ? responseBody : JSON.stringify(responseBody), {
@@ -329,6 +334,7 @@ beforeEach(() => {
   ghCalls = [];
   ghRoutes = baseRoutes();
   registered = [];
+  unlisted = [];
   ec2Handler = ec2With();
   microvmHandler = microvmsWith();
   table = new Map();
@@ -859,6 +865,37 @@ test("janitor terminates idle and expired instances and removes stale registrati
   expect(result.deletedVersions).toEqual(["9"]);
   const terminate = awsCalls.find((c) => c.name === "TerminateInstancesCommand")!;
   expect(terminate.input.InstanceIds.sort()).toEqual(["i-idle", "i-old"]);
+});
+
+// A runner launched for job 3 half an hour ago, past IdleMinutes, with its instance still running.
+function idleRunner() {
+  const name = runnerName(PREFIX, 3, Date.now() - 30 * 60_000);
+  ec2Handler = ec2With({ instances: [instance("i-3", "running", 30, name)] });
+  queuedRow(3, ["ec2"]);
+  return name;
+}
+
+test("janitor keeps a busy runner that the paginated runner list missed", async () => {
+  unlisted = [registration(3, idleRunner(), ["ec2"], true)];
+  expect((await janitor()).terminated).toEqual([]);
+  expect(table.get(3)?.idleRunners).toBe(0);
+});
+
+test("janitor keeps a runner that takes a job after the runner list was read", async () => {
+  const name = idleRunner();
+  ghRoutes["GET /orgs/example-org/actions/runners"] = { body: { total_count: 1, runners: [registration(3, name, ["ec2"])] } };
+  ghRoutes["DELETE /orgs/example-org/actions/runners/3"] = {
+    status: 422,
+    body: { message: `Bad request - Runner ${name} is currently running a job and cannot be deleted.` },
+  };
+  const result = await janitor();
+  expect(result).toMatchObject({ terminated: [], removedRunners: [] });
+  expect(table.get(3)?.idleRunners).toBe(0);
+});
+
+test("janitor terminates an old instance whose runner GitHub does not know", async () => {
+  idleRunner();
+  expect((await janitor()).terminated).toEqual(["i-3"]);
 });
 
 // ---- MicroVM runners ----

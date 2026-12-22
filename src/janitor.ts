@@ -10,7 +10,7 @@ import { alert } from "./alerts.ts";
 import { github } from "./app-secret.ts";
 import { janitorConfig, type JanitorConfig } from "./config.ts";
 import { deleteStaleLaunchTemplateVersions, listRunnerInstances, terminateInstances } from "./ec2.ts";
-import type { GitHubClient } from "./github.ts";
+import { isGitHubError, type GitHubClient } from "./github.ts";
 import { jobStore } from "./jobs.ts";
 import { errorMessage, log } from "./log.ts";
 import { describeMicrovmRunners, isMicrovmId, terminateMicrovms } from "./microvm.ts";
@@ -50,6 +50,8 @@ export async function janitor(): Promise<{
 
   const toTerminate: string[] = [];
   const idle: string[] = [];
+  // Registrations deleted because their runner sat idle.
+  const released: string[] = [];
   for (const inst of instances) {
     const age = now - inst.launchTime.getTime();
     const runner = inst.runnerName === undefined ? undefined : runnersByName.get(inst.runnerName);
@@ -57,6 +59,8 @@ export async function janitor(): Promise<{
       toTerminate.push(inst.instanceId);
       log("terminating instance past max lifetime", { ...inst, ageMinutes: Math.round(age / 60_000) });
     } else if (age > idleMs && !runner?.busy) {
+      if (inst.runnerName !== undefined && !(await releaseIdleRunner(gh, inst.runnerName))) continue;
+      if (runner) released.push(runner.name);
       toTerminate.push(inst.instanceId);
       idle.push(inst.instanceId);
       log("terminating idle instance", { ...inst, ageMinutes: Math.round(age / 60_000), runnerStatus: runner?.status ?? "missing" });
@@ -82,7 +86,8 @@ export async function janitor(): Promise<{
 
   // Instances terminated above count as ended.
   const afterTermination = allInstances.map((i) => (toTerminate.includes(i.instanceId) ? { ...i, state: "shutting-down" } : i));
-  const stale = classifyRunners({ prefix: config.RUNNER_PREFIX, registrations: runners, instances: afterTermination, now, graceMs: LAUNCH_GRACE_MS })
+  const registrations = runners.filter((r) => !released.includes(r.name));
+  const stale = classifyRunners({ prefix: config.RUNNER_PREFIX, registrations, instances: afterTermination, now, graceMs: LAUNCH_GRACE_MS })
     .filter(({ state }) => state === "stale")
     .map(({ registration }) => registration);
   for (const r of stale) {
@@ -104,11 +109,38 @@ export async function janitor(): Promise<{
   log("janitor done", {
     instances: instances.length,
     terminated: toTerminate.length,
+    idleRunnersReleased: released.length,
     staleRunnersRemoved: stale.length,
     launchTemplateVersionsDeleted: deletedVersions.length,
     microvmImage,
   });
-  return { terminated: toTerminate, removedRunners: stale.map((r) => r.name), deletedVersions, microvmImage };
+  return { terminated: toTerminate, removedRunners: [...released, ...stale.map((r) => r.name)], deletedVersions, microvmImage };
+}
+
+// Deletes an idle runner's registration, so GitHub can no longer give the
+// runner a job, and returns whether its instance or MicroVM is safe to
+// terminate. The runner list the janitor read can be wrong about one runner: it
+// is paginated, so a registration removed while the pages are read can push
+// another one out of the result, and a runner can take a job after it was
+// listed. This therefore looks the runner up by name first, and leaves the
+// runner alone when it is busy, when GitHub refuses the deletion (as it does
+// for a runner that is running a job), or when GitHub does not answer. The next
+// janitor run judges that runner again.
+async function releaseIdleRunner(gh: GitHubClient, name: string): Promise<boolean> {
+  try {
+    const runner = await gh.findRunner(name);
+    if (runner?.busy) {
+      log("kept a runner that took a job", { name });
+      return false;
+    }
+    if (runner) await gh.deleteRunner(runner.id);
+    return true;
+  } catch (err) {
+    // The registration went away after the lookup, so no job can reach the runner.
+    if (isGitHubError(err, 404)) return true;
+    log("kept an idle runner whose registration was not deleted", { name, error: errorMessage(err) });
+    return false;
+  }
 }
 
 // Builds or refreshes the MicroVM image (microvm-image.ts) and alerts once
