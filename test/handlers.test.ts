@@ -1194,6 +1194,20 @@ test("reconciler terminates the MicroVM and falls back to EC2 when labelling its
   expect(fleetCalls()).toHaveLength(1);
 });
 
+test("reconciler keeps a MicroVM that took a job before labelling its registration failed", async () => {
+  ghRoutes["POST /orgs/example-org/actions/runners/1001/labels"] = { status: 422, body: { message: "Validation Failed" } };
+  ghRoutes["DELETE /orgs/example-org/actions/runners/1001"] = {
+    status: 422,
+    body: { message: "Bad request - Runner is currently running a job and cannot be deleted." },
+  };
+  queuedRow(555, ["microvm"]);
+  githubJob("example-org/app", 555);
+
+  expect((await reconciler()).outcomes).toEqual({ 555: "launched" });
+  expect(terminatedMicrovms()).toEqual([]);
+  expect(fleetCalls()).toHaveLength(0);
+});
+
 test("reconciler counts an idle MicroVM runner in the pool and retires it once its job is gone", async () => {
   const own = runnerName(PREFIX, 555);
   const spare = runnerName(PREFIX, 600);

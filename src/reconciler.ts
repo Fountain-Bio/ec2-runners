@@ -460,7 +460,10 @@ async function launchForJob(config: ReconcilerConfig, gh: GitHubClient, job: Que
 
 // Registers a just-in-time runner and starts a MicroVM for it, then labels
 // the registration with the MicroVM's ID (see microvm.ts). A failure leaves
-// neither a registration nor a MicroVM behind.
+// neither a registration nor a MicroVM behind, unless the runner may already
+// have a job: it connects before it is labelled. GitHub refuses to delete the
+// registration of a runner with a job, so a MicroVM whose registration cannot
+// be deleted is kept and counts as launched. It ends after its job.
 async function launchMicrovmForJob(config: ReconcilerConfig, gh: GitHubClient, job: QueuedJob): Promise<void> {
   const name = runnerName(config.RUNNER_PREFIX, job.jobId);
   const jit = await gh.generateJitConfig({ name, labels: job.labels, runnerGroupId: config.RUNNER_GROUP_ID, workFolder: RUNNER_WORK_DIR });
@@ -475,12 +478,22 @@ async function launchMicrovmForJob(config: ReconcilerConfig, gh: GitHubClient, j
     });
     await gh.addRunnerLabels(jit.runner.id, [`${MICROVM_ID_LABEL}=${microvmId}`]);
   } catch (err) {
+    const deleted = await gh.deleteRunner(jit.runner.id).then(
+      () => true,
+      (e) => {
+        log("failed to delete runner after launch error", { name, error: errorMessage(e) });
+        return isGitHubError(e, 404);
+      },
+    );
+    if (microvmId && !deleted) {
+      log("kept a MicroVM runner that could not be labelled, since it may have a job", { name, microvmId, error: errorMessage(err) });
+      return;
+    }
     if (microvmId) {
       await terminateMicrovms(microvms, [microvmId]).catch((e) =>
         log("failed to terminate MicroVM after launch error", { microvmId, error: errorMessage(e) }),
       );
     }
-    await gh.deleteRunner(jit.runner.id).catch((e) => log("failed to delete runner after launch error", { name, error: errorMessage(e) }));
     throw err;
   }
   log("launched MicroVM runner", { name, repo: job.repo, jobId: job.jobId, microvmId });
