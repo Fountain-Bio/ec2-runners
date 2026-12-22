@@ -26,6 +26,15 @@ Queue time is the time from GitHub queuing a job to the job starting on a runner
 | `ec2, cpu=8, nvme=true` | 1,176 | 38 s | 61 s | 218 s |
 | `ec2, cpu=16, nvme=true` on arm64 | 421 | 31 s | 58 s | 299 s |
 
+A later sample of the monorepo's jobs, queued from 2026-12-17 to 2026-12-22, started faster:
+
+| Runner | Jobs | p50 | p90 | p99 |
+| --- | --- | --- | --- | --- |
+| ec2-runners `microvm` | 954 | 10 s | 16 s | 78 s |
+| ec2-runners `ec2`, all sizes | 534 | 29 s | 36 s | 43 s |
+
+51 of the 954 MicroVM jobs (5%) waited more than a minute, most of them about 77 seconds. In every one of the 51, an idle MicroVM runner was connected to GitHub and listening for at least 20 seconds of the wait, and for 61 seconds at the median. GitHub was slow to assign these jobs, and launching runners faster would not shorten their wait.
+
 GitHub-hosted runners start fastest because GitHub keeps a warm pool. An ec2-runners runner is created for the job, so its start time is a launch and a boot. Instance size makes little difference.
 
 ### Where an EC2 runner's start time goes

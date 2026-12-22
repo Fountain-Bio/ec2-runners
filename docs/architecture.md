@@ -35,7 +35,7 @@ sequenceDiagram
   RC->>VM: CreateFleet: Spot first, then On-Demand
   VM->>GH: boot script starts the runner
   GH->>VM: assign a queued job the runner's labels cover
-  Note over GH,VM: about 34 s from webhook to job running (median)
+  Note over GH,VM: about 29 s from job queued to job running (median)
   VM->>VM: run the job, then power off
   GH->>WH: workflow_job "in_progress" and "completed"
   WH->>DB: mark the job done
