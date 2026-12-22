@@ -26,7 +26,9 @@ export class ReconcileLock {
   // Runs pass while holding the lock, then again for each request that
   // arrives meanwhile, as long as canRunAgain() allows. Returns the last pass's
   // result, or undefined when another invocation holds the lock and has taken
-  // this caller's request.
+  // this caller's request. A pass that waits can call its takeRequest argument,
+  // which returns whether a request has arrived and clears it; the pass must
+  // then look at the queue again itself.
   async runExclusive<T>({
     holder,
     holdUntil,
@@ -36,7 +38,7 @@ export class ReconcileLock {
   }: {
     holder: string;
     holdUntil: number;
-    pass: () => Promise<T>;
+    pass: (takeRequest: () => Promise<boolean>) => Promise<T>;
     canRunAgain: () => boolean;
     now?: () => number;
   }): Promise<T | undefined> {
@@ -52,7 +54,7 @@ export class ReconcileLock {
     for (;;) {
       let result: T;
       try {
-        result = await pass();
+        result = await pass(() => this.takeRequest(holder));
       } catch (err) {
         // A failed pass releases the lock, so Lambda's retry can take it.
         await this.forceRelease(holder);

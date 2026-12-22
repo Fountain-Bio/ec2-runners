@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "vite-plus/test";
+import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
@@ -325,7 +325,7 @@ const queuedRow = (jobId: number, labels: string[], { repo = "example-org/app", 
 // The lock's DynamoDB behavior is covered by test/integration. Here every
 // reconcile takes the lock and runs one pass.
 Object.assign(ReconcileLock.prototype, {
-  runExclusive: async ({ pass }: { pass: () => Promise<unknown> }) => pass(),
+  runExclusive: async ({ pass }: { pass: (takeRequest: () => Promise<boolean>) => Promise<unknown> }) => pass(async () => false),
 });
 
 const { webhook, reconciler: reconcilerHandler, janitor } = await import("../src/index.ts");
@@ -706,6 +706,51 @@ test("reconciler retries a launch that lacks capacity within the invocation", as
   expect((await reconciler()).outcomes).toEqual({ 557: "launched" });
   expect(table.get(557)).toMatchObject({ status: "queued", launchFailures: 1 });
   expect(alerts()).toHaveLength(0);
+});
+
+test("a job queued while the reconciler waits to retry another launch gets its runner before that retry", async () => {
+  // A second copy of the handlers, with a real retry delay. The other tests retry at once.
+  vi.resetModules();
+  vi.stubEnv("RECONCILE_RETRY_SECONDS", "30");
+  const lock = await import("../src/lock.ts");
+  const waiting = await import("../src/index.ts");
+
+  queuedRow(557, ["ec2", "cpu=8"]);
+  githubJob("example-org/app", 557);
+  githubJob("example-org/app", 558);
+  ghRoutes["DELETE /orgs/example-org/actions/runners/1001"] = { status: 204 };
+  let capacityFor8 = false;
+  const [launching, short] = [ec2With(), ec2With({ fleet: "no-capacity" })];
+  ec2Handler = (name, input) => {
+    if (name !== "CreateFleetCommand") return launching(name);
+    const cpu = input.LaunchTemplateConfigs[0].Overrides[0].InstanceRequirements.VCpuCount.Min;
+    return (cpu === 8 && !capacityFor8 ? short : launching)(name);
+  };
+  const launchedFor = () => registered.map((r) => r.labels.map((l) => l.name));
+
+  let polls = 0;
+  const takeRequest = async () => {
+    if (++polls === 1) {
+      // The webhook's invocation for job 558 finds the lock held and leaves a request.
+      queuedRow(558, ["ec2"]);
+      return true;
+    }
+    // Job 558 has its runner, and job 557 was not tried again early.
+    expect(launchedFor()).toEqual([["ec2"]]);
+    expect(table.get(557)?.launchFailures).toBe(1);
+    capacityFor8 = true;
+    advanceClock(30_000);
+    return false;
+  };
+  Object.assign(lock.ReconcileLock.prototype, {
+    runExclusive: async ({ pass }: { pass: (take: typeof takeRequest) => Promise<unknown> }) => pass(takeRequest),
+  });
+
+  const result = await waiting.reconciler();
+  vi.unstubAllEnvs();
+  expect(result?.outcomes).toEqual({ 557: "launched" });
+  expect(polls).toBe(2);
+  expect(launchedFor()).toEqual([["ec2"], ["ec2", "cpu=8"]]);
 });
 
 test("reconciler alerts once when launches keep failing", async () => {

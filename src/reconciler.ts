@@ -30,9 +30,9 @@ const LAUNCH_CONCURRENCY = 8;
 // capacity, triggers one alert. Later reconciles keep retrying it. With
 // retries 30 seconds apart, 10 failures take about 5 minutes.
 const ALERT_AFTER_FAILURES = 10;
-// Passes one invocation runs when launches keep failing. Together with the
-// retry delay this bounds how long an invocation retries before leaving the
-// job to the next scheduled reconcile.
+// Attempts one invocation makes for a job whose launch keeps failing. Together
+// with the retry delay this bounds how long an invocation retries before
+// leaving the job to the next scheduled reconcile.
 const MAX_PASSES = 6;
 // A job that still waits after this many of its runners sat idle until the
 // janitor terminated them is failed, since another runner would idle too.
@@ -60,6 +60,9 @@ const QUEUE_LIMIT_MS = 24 * 60 * 60_000;
 const NOT_FOUND_GRACE_MS = 2 * 60_000;
 const NOT_VISIBLE_RETRY_MS = 5_000;
 const MAX_NOT_VISIBLE_PASSES = NOT_FOUND_GRACE_MS / NOT_VISIBLE_RETRY_MS;
+// How often an invocation that waits to retry a launch checks whether another
+// invocation asked for a reconcile.
+const REQUEST_POLL_MS = 1_000;
 // Repositories the backfill queries at once.
 const BACKFILL_CONCURRENCY = 4;
 
@@ -100,7 +103,7 @@ export async function reconciler(event?: unknown, context?: Pick<Context, "getRe
   const result = await lock.runExclusive({
     holder: randomUUID(),
     holdUntil: Date.now() + remaining() + LOCK_MARGIN_MS,
-    pass: () => reconcileUntilLaunched(config, context, remaining),
+    pass: (takeRequest) => reconcileUntilLaunched(config, context, remaining, takeRequest),
     canRunAgain: () => remaining() > LAUNCH_TIME_BUDGET_MS,
   });
   if (!result) log("another reconcile holds the lock; it will run a pass for this request");
@@ -155,39 +158,69 @@ async function backfillQueuedJobs(config: ReconcilerConfig): Promise<void> {
   }
 }
 
-// Runs passes until no launch failed for a reason a retry may get past, such
-// as Spot capacity or a vCPU quota that a finishing job frees up, and until
-// GitHub shows every just-queued job. Retrying here gets such a job its runner
-// well before the next scheduled reconcile, which can be 5 minutes away.
-// Failed launches are retried RECONCILE_RETRY_SECONDS apart for up to
-// MAX_PASSES passes. A job GitHub does not show yet is asked about every
+// A job whose last attempt did not settle it: the attempt's outcome, how many
+// attempts in a row ended that way, and when to try again (milliseconds since
+// the epoch, or Infinity to leave the job to the next reconcile).
+type Retry = { outcome: LaunchOutcome; attempts: number; at: number };
+
+// When to try a job again after an attempt with this outcome, or undefined
+// when the outcome settles the job. A launch can fail for a reason a retry may
+// get past, such as Spot capacity or a vCPU quota that a finishing job frees
+// up; it is retried RECONCILE_RETRY_SECONDS apart for up to MAX_PASSES
+// attempts. A job GitHub does not show yet is asked about every
 // NOT_VISIBLE_RETRY_MS (never slower than the launch retry) for up to
 // NOT_FOUND_GRACE_MS, since GitHub usually shows it within seconds.
+function nextRetry(config: ReconcilerConfig, outcome: LaunchOutcome, previous: Retry | undefined): Retry | undefined {
+  const launchRetryMs = config.RECONCILE_RETRY_SECONDS * 1000;
+  const attempts = previous?.outcome === outcome ? previous.attempts + 1 : 1;
+  if (outcome === "not visible yet") {
+    const delayMs = Math.min(NOT_VISIBLE_RETRY_MS, launchRetryMs);
+    return { outcome, attempts, at: attempts < MAX_NOT_VISIBLE_PASSES ? Date.now() + delayMs : Infinity };
+  }
+  if (outcome === "will retry" || outcome === "error") {
+    return { outcome, attempts, at: attempts < MAX_PASSES ? Date.now() + launchRetryMs : Infinity };
+  }
+  return undefined;
+}
+
+// Runs passes until every job is settled or out of attempts (see nextRetry).
+// Retrying within the invocation gets a job its runner well before the next
+// scheduled reconcile, which can be 5 minutes away.
+//
+// The invocation holds the reconcile lock while it waits for the next retry,
+// so other invocations leave their requests with it. A request ends the wait,
+// and the pass it starts launches for newly queued jobs while the jobs that
+// failed keep waiting for their own retry time.
 async function reconcileUntilLaunched(
   config: ReconcilerConfig,
   context: Pick<Context, "getRemainingTimeInMillis"> | undefined,
   remaining: () => number,
+  takeRequest: () => Promise<boolean>,
 ): Promise<PassResult> {
-  const retryMs = config.RECONCILE_RETRY_SECONDS * 1000;
-  let result = await reconcilePass(config, context);
-  for (let pass = 1; ; pass++) {
-    const waitingForGitHub = pass < MAX_NOT_VISIBLE_PASSES && Object.values(result.outcomes).includes("not visible yet");
-    const retryingLaunches = pass < MAX_PASSES && launchFailed(result);
-    if (!waitingForGitHub && !retryingLaunches) break;
-    const delayMs = waitingForGitHub ? Math.min(NOT_VISIBLE_RETRY_MS, retryMs) : retryMs;
-    if (remaining() <= LAUNCH_TIME_BUDGET_MS + delayMs) break;
+  const retries = new Map<number, Retry>();
+  for (;;) {
+    const result = await reconcilePass(config, context, retries);
+    const retryAt = Math.min(...Object.keys(result.outcomes).map((jobId) => retries.get(Number(jobId))?.at ?? Infinity));
+    if (retryAt === Infinity) return result;
+    const delayMs = Math.max(0, retryAt - Date.now());
+    if (remaining() <= LAUNCH_TIME_BUDGET_MS + delayMs) return result;
     log("retrying failed launches", { inSeconds: delayMs / 1000, outcomes: result.outcomes });
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-    result = await reconcilePass(config, context);
+    while (Date.now() < retryAt) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(REQUEST_POLL_MS, retryAt - Date.now())));
+      if (await takeRequest()) break;
+    }
   }
-  return result;
 }
 
-const launchFailed = (result: PassResult) => Object.values(result.outcomes).some((o) => o === "will retry" || o === "error");
-
 // One look at the queue: launches a runner for each queued job that the
-// available runners cannot cover.
-async function reconcilePass(config: ReconcilerConfig, context?: Pick<Context, "getRemainingTimeInMillis">): Promise<PassResult> {
+// available runners cannot cover. A job in retries is left alone until its
+// retry time and keeps its last outcome; retries is updated for every job the
+// pass attempts.
+async function reconcilePass(
+  config: ReconcilerConfig,
+  context: Pick<Context, "getRemainingTimeInMillis"> | undefined,
+  retries: Map<number, Retry>,
+): Promise<PassResult> {
   const jobs = jobStore(config.JOBS_TABLE);
   const now = Date.now();
   const gh = await github(config);
@@ -213,15 +246,24 @@ async function reconcilePass(config: ReconcilerConfig, context?: Pick<Context, "
   // Each job's errors stay with that job, so one failure never ends the
   // reconcile while other launches are still running.
   await forEachLimit(uncovered, LAUNCH_CONCURRENCY, async (job) => {
+    const previous = retries.get(job.jobId);
+    if (previous && Date.now() < previous.at) {
+      outcomes[job.jobId] = previous.outcome;
+      return;
+    }
     // A deferred job is still queued, so the next reconcile takes it up.
     if (context && context.getRemainingTimeInMillis() < LAUNCH_TIME_BUDGET_MS) {
       outcomes[job.jobId] = "deferred";
       return;
     }
-    outcomes[job.jobId] = await reconcileJob(config, jobs, gh, job).catch((err) => {
+    const outcome = await reconcileJob(config, jobs, gh, job).catch((err) => {
       log("job reconcile failed, will retry", { jobId: job.jobId, repo: job.repo, error: errorMessage(err) });
       return "error" as const;
     });
+    outcomes[job.jobId] = outcome;
+    const retry = nextRetry(config, outcome, previous);
+    if (retry) retries.set(job.jobId, retry);
+    else retries.delete(job.jobId);
   });
 
   const retired = await retireRunners(gh, retirableRunners([...spare, ...unreachable], new Set(queued.map((j) => j.jobId)), config.RUNNER_PREFIX));

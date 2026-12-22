@@ -175,6 +175,24 @@ test("a reconcile requested during a pass gets another pass from the holder", as
   expect((await lockItem())?.lockedBy).toBeUndefined();
 });
 
+test("a pass that waits can take a request, which then needs no further pass", async () => {
+  let passes = 0;
+  const result = await lock().runExclusive({
+    holder: "a",
+    holdUntil: hold(),
+    canRunAgain: () => true,
+    pass: async (takeRequest) => {
+      passes++;
+      expect(await takeRequest()).toBe(false);
+      expect(await lock().runExclusive({ holder: "b", holdUntil: hold(), pass: async () => "b ran", canRunAgain: () => true })).toBeUndefined();
+      return takeRequest();
+    },
+  });
+  expect(result).toBe(true);
+  expect(passes).toBe(1);
+  expect((await lockItem())?.lockedBy).toBeUndefined();
+});
+
 test("a failed pass releases the lock", async () => {
   await expect(
     lock().runExclusive({ holder: "a", holdUntil: hold(), pass: async () => Promise.reject(new Error("GitHub 502")), canRunAgain: () => true }),
