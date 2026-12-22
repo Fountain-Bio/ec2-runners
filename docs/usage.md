@@ -73,7 +73,7 @@ A MicroVM runner is an Amazon Linux 2023 container on ARM64 with the actions run
 - Each MicroVM has `MicrovmMemoryMiB` of memory (2 GiB by default) with 1 vCPU per 2 GiB, and Lambda lets it burst to 4 times that while the job needs it.
 - A MicroVM has no Docker, no AWS credentials, and no cache bucket. Jobs that build images, call AWS, or use `runs-on/cache` belong on `ec2` runners.
 
-A job cannot ask for both `ec2` and `microvm`, and a `microvm` job cannot set EC2 labels such as `cpu=`; the webhook sends an alert for either. When a MicroVM cannot launch, the job gets a default-size EC2 runner instead, so a `microvm` job still runs while the MicroVM quota is full or the image is building.
+A job cannot ask for both `ec2` and `microvm`, and a `microvm` job cannot set EC2 labels such as `cpu=`; the webhook sends an alert for either. When a MicroVM cannot launch, the job gets a default-size ARM64 EC2 runner with Ubuntu 24.04 instead, so a `microvm` job still runs while the MicroVM quota is full or the image is building.
 
 ## Docker builds
 

@@ -63,6 +63,8 @@ const ReconcilerConfig = z.object({
   // The stack's MicroVM image, and the role its MicroVMs run with.
   MICROVM_IMAGE_ARN: z.string().min(1),
   MICROVM_EXECUTION_ROLE_ARN: z.string().min(1),
+  // The image of the EC2 runner that takes a MicroVM job when no MicroVM launches.
+  MICROVM_FALLBACK_IMAGE: z.string().min(1),
 });
 
 const JanitorConfig = z.object({

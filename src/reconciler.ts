@@ -17,7 +17,7 @@ import { reconcilerConfig, type ReconcilerConfig } from "./config.ts";
 import { assertInstanceTypesExist, launchRunner, listRunnerInstances, resolveAmi, terminateInstances, type Ami } from "./ec2.ts";
 import { isGitHubError, type GitHubClient, type ReleaseDownload } from "./github.ts";
 import { jobStore, type JobStore, type QueuedJob } from "./jobs.ts";
-import { JobConfigError, isStackJob, jobKind, parseLabels } from "./labels.ts";
+import { JobConfigError, isStackJob, jobKind, parseLabels, type LaunchSpec } from "./labels.ts";
 import { ReconcileLock } from "./lock.ts";
 import { errorMessage, log } from "./log.ts";
 import { MICROVM_ID_LABEL, describeMicrovmRunners, isMicrovmId, launchMicrovm, terminateMicrovms } from "./microvm.ts";
@@ -397,10 +397,13 @@ const kindLabels = (config: ReconcilerConfig) => ({ ec2Label: config.TRIGGER_LAB
 // MicroVM did not launch (the account's MicroVM memory quota is full, the
 // image is still building, or the MicroVM service failed). Any job whose
 // labels the runner has can end up on it, and an EC2 runner registered with a
-// MicroVM job's labels takes MicroVM jobs like a MicroVM runner does. Throws
+// MicroVM job's labels takes MicroVM jobs like a MicroVM runner does. That
+// runner boots MICROVM_FALLBACK_IMAGE, an ARM64 image by default, so the job
+// gets the architecture it would have on a MicroVM. Throws
 // JobConfigError when the job's labels can never launch, and other errors for
 // failures a retry may get past, such as a lack of capacity.
 async function launchForJob(config: ReconcilerConfig, gh: GitHubClient, job: QueuedJob): Promise<void> {
+  let spec = parseLabels(job.labels);
   if (jobKind(job.labels, kindLabels(config)) === "microvm") {
     try {
       await launchMicrovmForJob(config, gh, job);
@@ -408,8 +411,9 @@ async function launchForJob(config: ReconcilerConfig, gh: GitHubClient, job: Que
     } catch (err) {
       log("MicroVM launch failed, launching an EC2 runner instead", { jobId: job.jobId, repo: job.repo, error: errorMessage(err) });
     }
+    spec = { ...spec, image: config.MICROVM_FALLBACK_IMAGE };
   }
-  await launchEc2ForJob(config, gh, job);
+  await launchEc2ForJob(config, gh, job, { ...spec, cpuBaselineFamily: config.CPU_BASELINE_FAMILY || undefined });
 }
 
 // Registers a just-in-time runner and starts a MicroVM for it, then labels
@@ -441,8 +445,7 @@ async function launchMicrovmForJob(config: ReconcilerConfig, gh: GitHubClient, j
 }
 
 // Registers a just-in-time runner for one job and launches its EC2 instance.
-async function launchEc2ForJob(config: ReconcilerConfig, gh: GitHubClient, job: QueuedJob): Promise<void> {
-  const spec = { ...parseLabels(job.labels), cpuBaselineFamily: config.CPU_BASELINE_FAMILY || undefined };
+async function launchEc2ForJob(config: ReconcilerConfig, gh: GitHubClient, job: QueuedJob, spec: LaunchSpec): Promise<void> {
   // Everything that can reject the job's labels runs before the runner is
   // registered, so a bad label leaves no registration behind.
   const ami = await resolveAmi(ec2, spec.image, { owner: config.AMI_OWNER, namePrefix: config.AMI_NAME_PREFIX });

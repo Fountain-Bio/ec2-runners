@@ -52,6 +52,7 @@ Object.assign(process.env, {
   MICROVM_LABEL: "microvm",
   MICROVM_IMAGE_ARN: "arn:aws:lambda:us-west-2:123456789012:microvm-image:ec2-runners-runner",
   MICROVM_EXECUTION_ROLE_ARN: "arn:aws:iam::123456789012:role/microvm-exec",
+  MICROVM_FALLBACK_IMAGE: "ubuntu24-full-arm64",
   MICROVM_IMAGE_NAME: "ec2-runners-runner",
   MICROVM_MEMORY_MIB: "2048",
   MICROVM_BUILD_ROLE_ARN: "arn:aws:iam::123456789012:role/microvm-build",
@@ -286,20 +287,22 @@ const instance = (id: string, state: string, launchedMinutesAgo: number, runner:
 // EC2 answers for launches that succeed on the first fleet call. `instances`
 // is what DescribeInstances reports.
 function ec2With({ instances = [] as object[], instanceTypes = ["c7a.xlarge"], fleet = "ok" as "ok" | "no-capacity" } = {}) {
-  return (name: string): object => {
+  return (name: string, input?: any): object => {
     if (name === "DescribeInstancesCommand") return { Reservations: [{ Instances: instances }] };
-    if (name === "DescribeImagesCommand")
+    if (name === "DescribeImagesCommand") {
+      const arm64 = input?.Filters?.[0].Values[0].endsWith("-arm64-*");
       return {
         Images: [
           {
-            ImageId: "ami-new",
-            Architecture: "x86_64",
+            ImageId: arm64 ? "ami-arm64" : "ami-new",
+            Architecture: arm64 ? "arm64" : "x86_64",
             CreationDate: "2026-10-01T00:00:00Z",
             RootDeviceName: "/dev/sda1",
             BlockDeviceMappings: [{ DeviceName: "/dev/sda1", Ebs: { VolumeSize: 75 } }],
           },
         ],
       };
+    }
     if (name === "GetInstanceTypesFromInstanceRequirementsCommand") return { InstanceTypes: instanceTypes.map((t) => ({ InstanceType: t })) };
     if (name === "CreateLaunchTemplateVersionCommand") return { LaunchTemplateVersion: { VersionNumber: 3 } };
     if (name === "CreateFleetCommand")
@@ -722,7 +725,7 @@ test("a job queued while the reconciler waits to retry another launch gets its r
   let capacityFor8 = false;
   const [launching, short] = [ec2With(), ec2With({ fleet: "no-capacity" })];
   ec2Handler = (name, input) => {
-    if (name !== "CreateFleetCommand") return launching(name);
+    if (name !== "CreateFleetCommand") return launching(name, input);
     const cpu = input.LaunchTemplateConfigs[0].Overrides[0].InstanceRequirements.VCpuCount.Min;
     return (cpu === 8 && !capacityFor8 ? short : launching)(name);
   };
@@ -1085,6 +1088,8 @@ test("reconciler launches an EC2 runner for a microvm job when no MicroVM launch
   expect(ghCalls.filter((c) => c.key.endsWith("generate-jitconfig"))).toHaveLength(2);
   expect(ghCalls.some((c) => c.key === "DELETE /orgs/example-org/actions/runners/1001")).toBe(true);
   expect(fleetCalls()).toHaveLength(1);
+  // The EC2 runner is ARM64, like the MicroVM the job asked for.
+  expect(awsCalls.find((c) => c.name === "CreateLaunchTemplateVersionCommand")!.input.LaunchTemplateData.ImageId).toBe("ami-arm64");
   // The EC2 runner has the job's labels, so it can take the microvm job.
   expect(ghCalls.filter((c) => c.key.endsWith("generate-jitconfig"))[1]!.body.labels).toEqual(["microvm"]);
 });

@@ -32,6 +32,14 @@ Parameters:
       memory quota divided by this is how many MicroVM runners run at once.
     Default: 2048
     AllowedValues: [512, 1024, 2048, 4096, 8192]
+  MicrovmFallbackImage:
+    Type: String
+    Description: >-
+      Image of the EC2 runner that takes a MicroVM job when no MicroVM launches,
+      as an image name under AmiNamePrefix or an AMI ID. MicroVMs are ARM64, so
+      this should be an ARM64 image.
+    Default: ubuntu24-full-arm64
+    MinLength: 1
   RunnerGroupId:
     Type: Number
     Description: Organization runner group ID. The Default group has ID 1.
@@ -683,6 +691,7 @@ Resources:
           MICROVM_LABEL: !Ref MicrovmLabel
           MICROVM_IMAGE_ARN: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:microvm-image:${AWS::StackName}-runner
           MICROVM_EXECUTION_ROLE_ARN: !GetAtt MicrovmExecutionRole.Arn
+          MICROVM_FALLBACK_IMAGE: !Ref MicrovmFallbackImage
 
   ReconcilerAsyncConfig:
     Type: AWS::Lambda::EventInvokeConfig

@@ -111,6 +111,7 @@ Accounts can start with the MicroVM quotas below the AWS defaults, and Service Q
 | `TriggerLabel` | `ec2` | Label that opts a job in to an EC2 runner. |
 | `MicrovmLabel` | `microvm` | Label that opts a job in to a MicroVM runner. |
 | `MicrovmMemoryMiB` | `2048` | Baseline memory of each MicroVM runner: 512, 1024, 2048, 4096, or 8192. Lambda gives 1 vCPU per 2048 MiB. Changing it rebuilds the image. |
+| `MicrovmFallbackImage` | `ubuntu24-full-arm64` | Image of the EC2 runner that takes a `microvm` job when no MicroVM launches: an image name under `AmiNamePrefix`, or an AMI ID. Use an ARM64 image, since MicroVMs are ARM64. A deployment with its own `AmiNamePrefix` needs an image with this name or its own value here. |
 | `RunnerGroupId` | `1` | Organization runner group for registrations. |
 | `IdleMinutes` | `20` | Terminate a runner that has not started a job after this long. A backstop for runners the reconciler did not retire, such as one whose runner process failed to connect. |
 | `MaxMinutes` | `360` | Hard runner lifetime, enforced by the boot script and the janitor for instances and by Lambda for MicroVMs (at most 480). |
