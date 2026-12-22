@@ -11,7 +11,7 @@ import { microvmIdOf, runHookPayload } from "../src/microvm.ts";
 import { nodeDownload } from "../src/node-release.ts";
 import { alertMessage } from "../src/alerts.ts";
 import { verifySignature } from "../src/github.ts";
-import { availableRunners, canRun, classifyRunners, matchJobs, parseRunnerName, retirableRunners, runnerName } from "../src/pool.ts";
+import { canRun, classifyRunners, idleRunners, matchJobs, parseRunnerName, retirableRunners, runnerName } from "../src/pool.ts";
 import { buildUserData } from "../src/userdata.ts";
 import {
   assertInstanceTypesExist,
@@ -343,18 +343,20 @@ test("canRun follows GitHub's label subset rule", () => {
   expect(canRun(["ec2"], ["ec2", "cpu=8"])).toBe(false);
 });
 
-test("availableRunners keeps idle runners that are running or still launching", () => {
+test("idleRunners counts idle runners that are running or still launching as available", () => {
   const now = Date.parse("2026-10-08T12:00:00Z");
   const reg = (jobId: number, minutesAgo: number, busy = false) => ({
     id: jobId,
     name: runnerName("ec2-runners", jobId, now - minutesAgo * 60_000),
     busy,
+    status: "online",
     labels: [{ name: "ec2" }],
   });
-  const registrations = [reg(1, 2), reg(2, 2, true), reg(3, 2), reg(4, 2), reg(5, 30), { id: 99, name: "other-runner", busy: false, labels: [] }];
+  const other = { id: 99, name: "other-runner", busy: false, status: "online", labels: [] };
+  const registrations = [reg(1, 2), reg(2, 2, true), reg(3, 2), reg(4, 2), reg(5, 30), other];
   const inst = (r: { name: string }, state: string) => ({ instanceId: `i-${r.name}`, state, launchTime: new Date(now), runnerName: r.name });
   const instances = [inst(registrations[0]!, "running"), inst(registrations[1]!, "running"), inst(registrations[2]!, "terminated")];
-  const available = availableRunners({ prefix: "ec2-runners", registrations, instances, now, graceMs: 10 * 60_000 });
+  const { available } = idleRunners({ prefix: "ec2-runners", registrations, instances, now, graceMs: 10 * 60_000 });
   // 1 is running and idle. 4 has no instance yet but registered 2 minutes ago.
   // 2 is busy, 3's instance ended, and 5 never got an instance within the grace period.
   expect(available.map((r) => r.name)).toEqual([registrations[0]!.name, registrations[3]!.name]);
@@ -366,6 +368,7 @@ test("classifyRunners treats an ended instance and an overdue launch as stale", 
     id: jobId,
     name: runnerName("ec2-runners", jobId, now - minutesAgo * 60_000),
     busy,
+    status: "online",
     labels: [],
   });
   const [running, busyEnded, ended, launching, overdue] = [reg(1, 2), reg(2, 30, true), reg(3, 30), reg(4, 2), reg(5, 30)];

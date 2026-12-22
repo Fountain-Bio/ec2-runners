@@ -14,12 +14,18 @@ export interface Registration {
   id: number;
   name: string;
   busy: boolean;
+  // "online" while the runner is connected to GitHub, and otherwise "offline".
+  status: string;
   labels: { name: string }[];
 }
 
 // A runner registration with no instance counts as a launch in progress for
 // this long. The reconciler's 5 minute timeout bounds a real launch.
 export const LAUNCH_GRACE_MS = 10 * 60_000;
+
+// A runner that is offline this long after its launch is not expected to
+// connect. A runner normally connects within a minute.
+const CONNECT_GRACE_MS = 5 * 60_000;
 
 // Runner names are <prefix>-<job id>-<launch time>, where the launch time is
 // milliseconds since the epoch in base 36. The job ID records which job the
@@ -46,11 +52,14 @@ export function canRun(runnerLabels: readonly string[], jobLabels: readonly stri
 // Where a runner registration stands:
 // - busy: running a job.
 // - live: idle, with a pending or running instance.
+// - unreachable: idle, with a pending or running instance, but not connected to
+//   GitHub CONNECT_GRACE_MS after its launch, for example because its boot
+//   script hung. GitHub gives it no job while it stays offline.
 // - launching: idle, with no instance yet, registered less than graceMs ago
 //   because the reconciler is launching it right now.
 // - stale: idle, with an instance that has ended, or with no instance after
 //   the grace period because the reconciler stopped partway through a launch.
-export type RunnerState = "busy" | "live" | "launching" | "stale";
+export type RunnerState = "busy" | "live" | "unreachable" | "launching" | "stale";
 
 // The stack's runner registrations and instances at one moment.
 export interface PoolSnapshot<R extends Registration = Registration> {
@@ -78,26 +87,32 @@ export function classifyRunners<R extends Registration>({
     let state: RunnerState;
     if (registration.busy) state = "busy";
     else if (instance === undefined) state = now - parsed.launchedAt < graceMs ? "launching" : "stale";
-    else state = instance.state === "pending" || instance.state === "running" ? "live" : "stale";
+    else if (instance.state !== "pending" && instance.state !== "running") state = "stale";
+    else state = registration.status === "offline" && now - parsed.launchedAt >= CONNECT_GRACE_MS ? "unreachable" : "live";
     return [{ registration, state, instanceId: instance?.instanceId }];
   });
 }
 
-// A runner that can still take a queued job.
-export interface AvailableRunner {
+// An idle runner that has not ended.
+export interface IdleRunner {
   // The GitHub registration's ID.
   id: number;
   name: string;
   labels: string[];
-  state: "live" | "launching";
+  state: "live" | "unreachable" | "launching";
   // Undefined while the runner is launching.
   instanceId: string | undefined;
 }
 
-export function availableRunners(snapshot: PoolSnapshot): AvailableRunner[] {
-  return classifyRunners(snapshot).flatMap(({ registration: r, state, instanceId }) =>
-    state === "live" || state === "launching" ? [{ id: r.id, name: r.name, labels: r.labels.map((l) => l.name), state, instanceId }] : [],
+// The idle runners, split into those that can still take a queued job and
+// those that never connected to GitHub. A job whose own runner is unreachable
+// gets another launch. The unreachable runner stays up in case it connects
+// late, until the janitor terminates it after IdleMinutes.
+export function idleRunners(snapshot: PoolSnapshot): { available: IdleRunner[]; unreachable: IdleRunner[] } {
+  const idle = classifyRunners(snapshot).flatMap(({ registration: r, state, instanceId }): IdleRunner[] =>
+    state === "busy" || state === "stale" ? [] : [{ id: r.id, name: r.name, labels: r.labels.map((l) => l.name), state, instanceId }],
   );
+  return { available: idle.filter((r) => r.state !== "unreachable"), unreachable: idle.filter((r) => r.state === "unreachable") };
 }
 
 // Pairs queued jobs with available runners so that as many jobs as possible
@@ -132,19 +147,20 @@ export function matchJobs<J extends { labels: string[] }, R extends { labels: st
   return { uncovered, spare: runners.filter((_, r) => jobForRunner[r] === undefined) };
 }
 
-// The spare runners worth terminating now: running, and launched for a job
-// that no longer waits (it started on another runner, finished, or was
-// cancelled before it started). A spare runner is in no maximum matching's
-// way, so terminating it leaves every queued job as covered as before.
+// The runners left without a job (spare or unreachable) that are worth
+// terminating now: running, and launched for a job that no longer waits (it
+// started on another runner, finished, or was cancelled before it started). A
+// spare runner is in no maximum matching's way, so terminating it leaves every
+// queued job as covered as before.
 // Launching runners are left for the janitor, since their instance may not
 // exist yet, and a spare runner whose own job still waits is kept for it.
 export function retirableRunners(
-  spare: readonly AvailableRunner[],
+  unused: readonly IdleRunner[],
   queuedJobIds: ReadonlySet<number>,
   prefix: string,
-): (AvailableRunner & { instanceId: string })[] {
-  return spare.filter((r): r is AvailableRunner & { instanceId: string } => {
+): (IdleRunner & { instanceId: string })[] {
+  return unused.filter((r): r is IdleRunner & { instanceId: string } => {
     const launchedFor = parseRunnerName(prefix, r.name)?.jobId;
-    return r.state === "live" && r.instanceId !== undefined && launchedFor !== undefined && !queuedJobIds.has(launchedFor);
+    return r.state !== "launching" && r.instanceId !== undefined && launchedFor !== undefined && !queuedJobIds.has(launchedFor);
   });
 }

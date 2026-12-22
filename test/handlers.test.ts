@@ -589,6 +589,32 @@ test("reconciler keeps an idle runner that a queued job can use", async () => {
   expect(awsCalls.some((c) => c.name === "TerminateInstancesCommand")).toBe(false);
 });
 
+// Job 555's runner, launched some minutes ago, with its instance running.
+function runnerOf555(minutesAgo: number, status: "online" | "offline") {
+  const name = runnerName(PREFIX, 555, Date.now() - minutesAgo * 60_000);
+  ghRoutes["GET /orgs/example-org/actions/runners"] = { body: { total_count: 1, runners: [{ ...registration(5, name, ["ec2"]), status }] } };
+  ec2Handler = ec2With({ instances: [instance("i-555", "running", minutesAgo, name)] });
+  githubJob("example-org/app", 555);
+  return name;
+}
+
+test("reconciler launches again for a job whose runner never connected to GitHub", async () => {
+  queuedRow(555, ["ec2"]);
+  // A minute after the launch the runner may still be booting.
+  runnerOf555(1, "offline");
+  expect((await reconciler()).outcomes).toEqual({});
+  runnerOf555(6, "online");
+  expect((await reconciler()).outcomes).toEqual({});
+  runnerOf555(6, "offline");
+  expect((await reconciler()).outcomes).toEqual({ 555: "launched" });
+});
+
+test("reconciler retires a runner that never connected once its job is gone", async () => {
+  const name = runnerOf555(6, "offline");
+  ghRoutes["DELETE /orgs/example-org/actions/runners/5"] = { status: 204 };
+  expect((await reconciler()).retired).toEqual([name]);
+});
+
 test("reconciler marks done a job GitHub already started", async () => {
   queuedRow(555, ["ec2"]);
   githubJob("example-org/app", 555, "in_progress");

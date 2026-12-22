@@ -21,7 +21,7 @@ import { JobConfigError, isStackJob, jobKind, parseLabels } from "./labels.ts";
 import { ReconcileLock } from "./lock.ts";
 import { errorMessage, log } from "./log.ts";
 import { MICROVM_ID_LABEL, describeMicrovmRunners, isMicrovmId, launchMicrovm, terminateMicrovms } from "./microvm.ts";
-import { LAUNCH_GRACE_MS, availableRunners, matchJobs, retirableRunners, runnerName, type AvailableRunner } from "./pool.ts";
+import { LAUNCH_GRACE_MS, idleRunners, matchJobs, retirableRunners, runnerName, type IdleRunner } from "./pool.ts";
 import { RUNNER_WORK_DIR, buildUserData } from "./userdata.ts";
 
 // Launches the reconciler runs at once.
@@ -199,13 +199,14 @@ async function reconcilePass(config: ReconcilerConfig, context?: Pick<Context, "
   ]);
   // MicroVM runners join the pool in the shape of EC2 instances.
   const vms = await describeMicrovmRunners(microvms, registrations);
-  const available = availableRunners({
+  const { available, unreachable } = idleRunners({
     prefix: config.RUNNER_PREFIX,
     registrations,
     instances: [...instances, ...vms],
     now,
     graceMs: LAUNCH_GRACE_MS,
   });
+  if (unreachable.length > 0) log("runners never connected to GitHub, not counted as available", { runners: unreachable.map((r) => r.name) });
   const { uncovered, spare } = matchJobs(queued, available);
 
   const outcomes: Record<string, LaunchOutcome> = {};
@@ -223,7 +224,7 @@ async function reconcilePass(config: ReconcilerConfig, context?: Pick<Context, "
     });
   });
 
-  const retired = await retireRunners(gh, retirableRunners(spare, new Set(queued.map((j) => j.jobId)), config.RUNNER_PREFIX));
+  const retired = await retireRunners(gh, retirableRunners([...spare, ...unreachable], new Set(queued.map((j) => j.jobId)), config.RUNNER_PREFIX));
   log("reconciled", { queued: queued.length, available: available.length, outcomes, retired });
   return { queued: queued.length, available: available.length, outcomes, retired };
 }
@@ -232,7 +233,7 @@ async function reconcilePass(config: ReconcilerConfig, context?: Pick<Context, "
 // started does not leave its runner idling until the janitor's IdleMinutes.
 // The registration goes first, so GitHub cannot assign the runner a job while
 // its instance or MicroVM terminates. Returns the names of the runners removed.
-async function retireRunners(gh: GitHubClient, runners: readonly (AvailableRunner & { instanceId: string })[]): Promise<string[]> {
+async function retireRunners(gh: GitHubClient, runners: readonly (IdleRunner & { instanceId: string })[]): Promise<string[]> {
   const retired: string[] = [];
   for (const runner of runners) {
     try {
