@@ -82,7 +82,9 @@ export async function webhook(event: LambdaFunctionURLEvent): Promise<APIGateway
       await jobs.markDone(job.id);
       // A job cancelled before it started leaves the runner launched for it
       // idle. The reconciler removes it unless another queued job needs it.
-      if (job.runner_name === null) {
+      // GitHub gives such a job an empty runner name when it was cancelled in
+      // the queue, and null when it never reached the queue.
+      if (!job.runner_name) {
         await invokeReconciler(config.RECONCILER_FUNCTION, `job ${job.id} ended before it started`);
         return { statusCode: 202, body: "reconciling" };
       }

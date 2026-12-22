@@ -417,6 +417,11 @@ test("webhook marks started and completed jobs done", async () => {
   expect(table.get(556)?.status).toBe("done");
 });
 
+test("webhook reconciles when a job is cancelled in the queue, which GitHub reports with an empty runner name", async () => {
+  await webhook(delivery("workflow_job", jobEvent("completed", ["ec2"], { runnerName: "" })));
+  expect(reconcilerInvokes()).toHaveLength(1);
+});
+
 test("webhook reconciles when a job ends before it started", async () => {
   const cancelled = { ...jobEvent("completed", ["ec2"], { id: 600 }), conclusion: "cancelled" };
   expect((await webhook(delivery("workflow_job", cancelled))).statusCode).toBe(202);
