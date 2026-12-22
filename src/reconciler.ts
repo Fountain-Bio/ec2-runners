@@ -21,7 +21,7 @@ import { JobConfigError, isStackJob, jobKind, parseLabels, type LaunchSpec } fro
 import { ReconcileLock } from "./lock.ts";
 import { errorMessage, log } from "./log.ts";
 import { MICROVM_ID_LABEL, describeMicrovmRunners, isMicrovmId, launchMicrovm, terminateMicrovms } from "./microvm.ts";
-import { LAUNCH_GRACE_MS, idleRunners, matchJobs, retirableRunners, runnerName, type IdleRunner } from "./pool.ts";
+import { LAUNCH_GRACE_MS, idleRunners, matchJobs, parseRunnerName, retirableRunners, runnerName, type IdleRunner } from "./pool.ts";
 import { RUNNER_WORK_DIR, buildUserData } from "./userdata.ts";
 
 // Launches the reconciler runs at once.
@@ -74,7 +74,16 @@ const ec2 = new EC2Client({});
 const microvms = new LambdaMicrovmsClient({ retryMode: "adaptive", maxAttempts: 6 });
 let cachedLock: ReconcileLock | undefined;
 
-type LaunchOutcome = "launched" | "already started" | "not visible yet" | "gone" | "failed" | "will retry" | "error" | "deferred";
+type LaunchOutcome =
+  | "launched"
+  | "already started"
+  | "not visible yet"
+  | "gone"
+  | "failed"
+  | "waiting for runners"
+  | "will retry"
+  | "error"
+  | "deferred";
 
 type PassResult = { queued: number; available: number; outcomes: Record<string, LaunchOutcome>; retired: string[] };
 
@@ -239,7 +248,14 @@ async function reconcilePass(
     now,
     graceMs: LAUNCH_GRACE_MS,
   });
-  if (unreachable.length > 0) log("runners never connected to GitHub, not counted as available", { runners: unreachable.map((r) => r.name) });
+  if (unreachable.length > 0)
+    log("runners offline since their launch grace period, not counted as available", { runners: unreachable.map((r) => r.name) });
+  // How many unreachable runners each job was launched.
+  const unreachableByJob = new Map<number, number>();
+  for (const { name } of unreachable) {
+    const jobId = parseRunnerName(config.RUNNER_PREFIX, name)?.jobId;
+    if (jobId !== undefined) unreachableByJob.set(jobId, (unreachableByJob.get(jobId) ?? 0) + 1);
+  }
   const { uncovered, spare } = matchJobs(queued, available);
 
   const outcomes: Record<string, LaunchOutcome> = {};
@@ -256,7 +272,7 @@ async function reconcilePass(
       outcomes[job.jobId] = "deferred";
       return;
     }
-    const outcome = await reconcileJob(config, jobs, gh, job).catch((err) => {
+    const outcome = await reconcileJob(config, jobs, gh, job, unreachableByJob.get(job.jobId) ?? 0).catch((err) => {
       log("job reconcile failed, will retry", { jobId: job.jobId, repo: job.repo, error: errorMessage(err) });
       return "error" as const;
     });
@@ -332,7 +348,14 @@ async function forEachLimit<T>(items: readonly T[], limit: number, fn: (item: T)
 
 // Decides what an uncovered queued job needs and records the result: a
 // launch, or a failure that is either permanent (bad labels) or retried.
-async function reconcileJob(config: ReconcilerConfig, jobs: JobStore, gh: GitHubClient, job: QueuedJob): Promise<LaunchOutcome> {
+// unreachableRunners is how many of the job's runners are up but offline.
+async function reconcileJob(
+  config: ReconcilerConfig,
+  jobs: JobStore,
+  gh: GitHubClient,
+  job: QueuedJob,
+  unreachableRunners: number,
+): Promise<LaunchOutcome> {
   // The jobs table can miss an "in_progress" or "completed" event, so GitHub
   // decides whether the job still needs a runner. A 404 for a job queued
   // within NOT_FOUND_GRACE_MS means GitHub's API does not show the new job
@@ -365,6 +388,10 @@ async function reconcileJob(config: ReconcilerConfig, jobs: JobStore, gh: GitHub
     }
     return "failed";
   }
+  // The job's unreachable runners count toward the same limit, so an outage
+  // that keeps runners from connecting costs each job MAX_IDLE_RUNNERS runners.
+  // The janitor adds them to idleRunners when it terminates them.
+  if (job.idleRunners + unreachableRunners >= MAX_IDLE_RUNNERS) return "waiting for runners";
 
   try {
     await launchForJob(config, gh, job);

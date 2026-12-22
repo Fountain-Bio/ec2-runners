@@ -612,6 +612,24 @@ test("reconciler launches again for a job whose runner never connected to GitHub
   expect((await reconciler()).outcomes).toEqual({ 555: "launched" });
 });
 
+test("reconciler stops at two runners for a job while neither connects", async () => {
+  queuedRow(555, ["ec2"]);
+  const names = [12, 6].map((minutesAgo) => runnerName(PREFIX, 555, Date.now() - minutesAgo * 60_000));
+  const runners = names.map((name, i) => ({ ...registration(i + 1, name, ["ec2"]), status: "offline" }));
+  ghRoutes["GET /orgs/example-org/actions/runners"] = { body: { total_count: 2, runners } };
+  ec2Handler = ec2With({ instances: names.map((name, i) => instance(`i-${i}`, "running", 12, name)) });
+  githubJob("example-org/app", 555);
+  await reconciler();
+  expect(awsCalls.some((c) => c.name === "CreateFleetCommand")).toBe(false);
+  expect(table.get(555)?.status).toBe("queued");
+
+  // The janitor terminated the older one and counted it, which leaves the job's total at two.
+  table.get(555)!.idleRunners = 1;
+  ghRoutes["GET /orgs/example-org/actions/runners"] = { body: { total_count: 1, runners: [runners[1]] } };
+  await reconciler();
+  expect(awsCalls.some((c) => c.name === "CreateFleetCommand")).toBe(false);
+});
+
 test("reconciler retires a runner that never connected once its job is gone", async () => {
   const name = runnerOf555(6, "offline");
   ghRoutes["DELETE /orgs/example-org/actions/runners/5"] = { status: 204 };

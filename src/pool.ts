@@ -23,8 +23,8 @@ export interface Registration {
 // this long. The reconciler's 5 minute timeout bounds a real launch.
 export const LAUNCH_GRACE_MS = 10 * 60_000;
 
-// A runner that is offline this long after its launch is not expected to
-// connect. A runner normally connects within a minute.
+// A runner that is offline this long after its launch is not expected to take
+// a job. A runner normally connects within a minute.
 const CONNECT_GRACE_MS = 5 * 60_000;
 
 // Runner names are <prefix>-<job id>-<launch time>, where the launch time is
@@ -105,8 +105,8 @@ export interface IdleRunner {
 }
 
 // The idle runners, split into those that can still take a queued job and
-// those that never connected to GitHub. A job whose own runner is unreachable
-// gets another launch. The unreachable runner stays up in case it connects
+// those that are offline. A job whose own runner is unreachable gets another
+// launch. The unreachable runner stays up in case it connects
 // late, until the janitor terminates it after IdleMinutes.
 export function idleRunners(snapshot: PoolSnapshot): { available: IdleRunner[]; unreachable: IdleRunner[] } {
   const idle = classifyRunners(snapshot).flatMap(({ registration: r, state, instanceId }): IdleRunner[] =>
