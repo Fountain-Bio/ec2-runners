@@ -187,20 +187,25 @@ export class GitHubClient {
     return gh.paginate(gh.rest.apps.listReposAccessibleToInstallation, { per_page: 100 });
   }
 
-  // Jobs waiting for a runner in one repository's workflow runs created at or
-  // after `since`. A run whose jobs all wait is "queued", and a run with some
-  // jobs already running is "in_progress" while others can still wait.
+  // Jobs waiting for a runner in one repository's workflow runs that started
+  // at or after `since`. A run whose jobs all wait is "queued", and a run with
+  // some jobs already running is "in_progress" while others can still wait.
+  //
+  // A re-run keeps its run's created_at and gets a new run_started_at, and
+  // GitHub allows re-runs for 30 days, so runs are compared by run_started_at.
+  // GitHub can leave a run "queued" for weeks after its jobs expired; the
+  // comparison leaves those out.
   async listQueuedJobs(repo: string, since: Date) {
     const gh = await this.octokit();
     const [owner = "", name = ""] = repo.split("/");
-    const created = `>=${since.toISOString()}`;
     const runsByStatus = await Promise.all(
       (["queued", "in_progress"] as const).map((status) =>
-        gh.paginate(gh.rest.actions.listWorkflowRunsForRepo, { owner, repo: name, status, created, exclude_pull_requests: true, per_page: 100 }),
+        gh.paginate(gh.rest.actions.listWorkflowRunsForRepo, { owner, repo: name, status, exclude_pull_requests: true, per_page: 100 }),
       ),
     );
+    const recent = runsByStatus.flat().filter((run) => new Date(run.run_started_at ?? run.created_at) >= since);
     // A run can change status between the two lists and appear in both.
-    const runIds = new Set(runsByStatus.flat().map((run) => run.id));
+    const runIds = new Set(recent.map((run) => run.id));
     const jobs = await Promise.all(
       [...runIds].map((run_id) =>
         gh.paginate(gh.rest.actions.listJobsForWorkflowRun, { owner, repo: name, run_id, filter: "latest", per_page: 100 }),

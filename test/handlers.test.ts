@@ -708,6 +708,13 @@ const repository = (name: string, { isPrivate = true, archived = false } = {}) =
   disabled: false,
 });
 
+// A workflow run as GitHub lists it. A re-run starts later than the run was created.
+const workflowRun = (id: number, createdHoursAgo = 0, startedHoursAgo = createdHoursAgo) => ({
+  id,
+  created_at: new Date(Date.now() - createdHoursAgo * 3600_000).toISOString(),
+  run_started_at: new Date(Date.now() - startedHoursAgo * 3600_000).toISOString(),
+});
+
 test("scheduled reconcile records queued jobs whose webhook never arrived, and launches for them", async () => {
   ghRoutes["GET /installation/repositories"] = {
     body: {
@@ -718,7 +725,7 @@ test("scheduled reconcile records queued jobs whose webhook never arrived, and l
   // The stub ignores the query string, so this run is listed as both queued
   // and in_progress, the way a run that changes status between the two
   // requests would be.
-  ghRoutes["GET /repos/example-org/monorepo/actions/runs"] = { body: { total_count: 1, workflow_runs: [{ id: 900 }] } };
+  ghRoutes["GET /repos/example-org/monorepo/actions/runs"] = { body: { total_count: 1, workflow_runs: [workflowRun(900)] } };
   ghRoutes["GET /repos/example-org/monorepo/actions/runs/900/jobs"] = {
     body: {
       total_count: 4,
@@ -742,7 +749,6 @@ test("scheduled reconcile records queued jobs whose webhook never arrived, and l
 
   const runLists = ghCalls.filter((c) => c.key === "GET /repos/example-org/monorepo/actions/runs").map((c) => new URLSearchParams(c.search));
   expect(runLists.map((q) => q.get("status") ?? "").sort((a, b) => a.localeCompare(b))).toEqual(["in_progress", "queued"]);
-  expect(runLists[0]!.get("created")).toMatch(/^>=\d{4}-\d\d-\d\dT/);
   // The run's jobs are listed once, and public and archived repositories are skipped.
   expect(ghCalls.filter((c) => c.key === "GET /repos/example-org/monorepo/actions/runs/900/jobs")).toHaveLength(1);
   expect(ghCalls.some((c) => c.key.startsWith("GET /repos/example-org/site/") || c.key.startsWith("GET /repos/example-org/old/"))).toBe(false);
@@ -765,7 +771,7 @@ test("a failed backfill still reconciles recorded jobs, then fails the invocatio
 // The backfill in the scheduled reconcile above, for one repository whose run has one queued ec2 job.
 function backfillRoutes() {
   ghRoutes["GET /installation/repositories"] = { body: { total_count: 1, repositories: [repository("monorepo")] } };
-  ghRoutes["GET /repos/example-org/monorepo/actions/runs"] = { body: { total_count: 1, workflow_runs: [{ id: 900 }] } };
+  ghRoutes["GET /repos/example-org/monorepo/actions/runs"] = { body: { total_count: 1, workflow_runs: [workflowRun(900)] } };
   ghRoutes["GET /repos/example-org/monorepo/actions/runs/900/jobs"] = {
     body: { total_count: 1, jobs: [{ id: 701, run_id: 900, status: "queued", labels: ["ec2"] }] },
   };
@@ -777,6 +783,21 @@ const secondaryRateLimit = (retryAfter: string): Route => ({
   body: { message: "You have exceeded a secondary rate limit. Please wait a few minutes before you try again." },
 });
 const callsTo = (key: string) => ghCalls.filter((c) => c.key === key).length;
+
+test("backfill finds jobs of a re-run of an old workflow run, and skips a run left queued for days", async () => {
+  backfillRoutes();
+  ghRoutes["GET /repos/example-org/monorepo/actions/runs"] = {
+    body: {
+      total_count: 2,
+      workflow_runs: [workflowRun(900, 240, 1), workflowRun(901, 240)],
+    },
+  };
+  ghRoutes["GET /repos/example-org/monorepo/actions/runs/901/jobs"] = {
+    body: { total_count: 1, jobs: [{ id: 702, run_id: 901, status: "queued", labels: ["ec2"] }] },
+  };
+  expect((await reconciler(scheduled)).outcomes).toEqual({ 701: "launched" });
+  expect(table.has(702)).toBe(false);
+});
 
 test("backfill retries a GitHub server error", async () => {
   backfillRoutes();
