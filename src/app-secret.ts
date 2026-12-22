@@ -1,9 +1,11 @@
 // The GitHub App credentials in Secrets Manager, and the GitHub client built
-// from them. Both are cached for the life of the Lambda execution environment.
+// from them. The credentials are read again every few minutes, so a rotated
+// webhook secret or private key takes effect without a deploy.
 
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import * as z from "zod";
 import { GitHubClient } from "./github.ts";
+import { errorMessage, log } from "./log.ts";
 
 const secrets = new SecretsManagerClient({});
 
@@ -21,19 +23,35 @@ const AppSecret = z.object({
 });
 type AppSecret = z.infer<typeof AppSecret>;
 
-let cachedSecret: AppSecret | undefined;
+// How long a Lambda execution environment uses the credentials it read.
+const SECRET_CACHE_MS = 5 * 60_000;
+
+let cachedSecret: { secret: AppSecret; at: number } | undefined;
 export async function loadSecret(secretArn: string): Promise<AppSecret> {
-  if (cachedSecret) return cachedSecret;
+  if (cachedSecret && Date.now() - cachedSecret.at < SECRET_CACHE_MS) return cachedSecret.secret;
+  try {
+    cachedSecret = { secret: await readSecret(secretArn), at: Date.now() };
+  } catch (err) {
+    // Credentials that worked a few minutes ago most likely still do, so a
+    // failed read keeps them, and the next call reads the secret again.
+    if (!cachedSecret) throw err;
+    log("failed to refresh the GitHub App secret, using the cached one", { error: errorMessage(err) });
+  }
+  return cachedSecret.secret;
+}
+
+async function readSecret(secretArn: string): Promise<AppSecret> {
   const res = await secrets.send(new GetSecretValueCommand({ SecretId: secretArn }));
   const parsed = AppSecret.safeParse(JSON.parse(res.SecretString ?? "{}"));
   if (!parsed.success) {
     throw new Error(`Secret ${secretArn} is incomplete. See docs/setup.md, step 3.\n${z.prettifyError(parsed.error)}`);
   }
-  cachedSecret = parsed.data;
-  return cachedSecret;
+  return parsed.data;
 }
 
-let cachedGitHub: GitHubClient | undefined;
+// The client holds an installation token, so it is kept until the app's
+// credentials change.
+let cachedGitHub: { client: GitHubClient; appId: string; privateKey: string } | undefined;
 export async function github({
   SECRET_ARN,
   GITHUB_ORG,
@@ -43,8 +61,9 @@ export async function github({
   GITHUB_ORG: string;
   GITHUB_SECOND_MS: number;
 }): Promise<GitHubClient> {
-  if (cachedGitHub) return cachedGitHub;
-  const s = await loadSecret(SECRET_ARN);
-  cachedGitHub = new GitHubClient({ appId: s.appId, privateKey: s.privateKey, org: GITHUB_ORG, secondMs: GITHUB_SECOND_MS });
-  return cachedGitHub;
+  const { appId, privateKey } = await loadSecret(SECRET_ARN);
+  if (cachedGitHub?.appId !== appId || cachedGitHub.privateKey !== privateKey) {
+    cachedGitHub = { client: new GitHubClient({ appId, privateKey, org: GITHUB_ORG, secondMs: GITHUB_SECOND_MS }), appId, privateKey };
+  }
+  return cachedGitHub.client;
 }

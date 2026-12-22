@@ -19,6 +19,8 @@ const { privateKey } = generateKeyPairSync("rsa", {
   publicKeyEncoding: { type: "spki", format: "pem" },
 });
 const WEBHOOK_SECRET = "hook-secret";
+// What Secrets Manager holds. An undefined webhook secret makes the read fail.
+let storedWebhookSecret: string | undefined = WEBHOOK_SECRET;
 const RUNNER_SHA256 = "af4b794c1bc41d73d40535e3fe092a39f9679cd8d965954c2aca25a05ca41d32";
 const PREFIX = "ec2-runners";
 
@@ -76,9 +78,10 @@ let awsCalls: Call[] = [];
 let ec2Handler: (name: string, input: any) => object = () => ({});
 const record = (cmd: Command) => awsCalls.push({ name: cmd.constructor.name, input: cmd.input });
 Object.assign(SecretsManagerClient.prototype, {
-  send: async () => ({
-    SecretString: JSON.stringify({ appId: "42", privateKey, webhookSecret: WEBHOOK_SECRET }),
-  }),
+  send: async () => {
+    if (storedWebhookSecret === undefined) throw new Error("Secrets Manager is unavailable");
+    return { SecretString: JSON.stringify({ appId: "42", privateKey, webhookSecret: storedWebhookSecret }) };
+  },
 });
 Object.assign(LambdaClient.prototype, {
   send: async (cmd: Command) => (record(cmd), { StatusCode: 202 }),
@@ -333,6 +336,7 @@ beforeEach(() => {
   awsCalls = [];
   ghCalls = [];
   ghRoutes = baseRoutes();
+  storedWebhookSecret = WEBHOOK_SECRET;
   registered = [];
   unlisted = [];
   ec2Handler = ec2With();
@@ -370,6 +374,25 @@ test("webhook rejects a bad signature", async () => {
   const res = await webhook(delivery("workflow_job", jobEvent("queued", ["ec2"]), { secret: "nope" }));
   expect(res.statusCode).toBe(401);
   expect(awsCalls).toHaveLength(0);
+});
+
+test("webhook accepts a rotated secret within minutes, and keeps the last good one while Secrets Manager fails", async () => {
+  const signedWith = async (secret: string) => (await webhook(delivery("ping", {}, { secret }))).statusCode;
+  expect(await signedWith(WEBHOOK_SECRET)).toBe(200);
+
+  storedWebhookSecret = "rotated";
+  advanceClock(6 * 60_000);
+  expect(await signedWith("rotated")).toBe(200);
+  expect(await signedWith(WEBHOOK_SECRET)).toBe(401);
+
+  storedWebhookSecret = undefined;
+  advanceClock(6 * 60_000);
+  expect(await signedWith("rotated")).toBe(200);
+
+  // Later tests sign with the original secret, which the handlers read once the cache lapses.
+  storedWebhookSecret = WEBHOOK_SECRET;
+  advanceClock(6 * 60_000);
+  expect(await signedWith(WEBHOOK_SECRET)).toBe(200);
 });
 
 test("webhook records a queued ec2 job and invokes the reconciler", async () => {
