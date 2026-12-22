@@ -729,13 +729,38 @@ test("reconciler retries a launch that lacks capacity within the invocation", as
   expect(alerts()).toHaveLength(0);
 });
 
-test("a job queued while the reconciler waits to retry another launch gets its runner before that retry", async () => {
-  // A second copy of the handlers, with a real retry delay. The other tests retry at once.
+type Pass = (takeRequest: () => Promise<boolean>) => Promise<unknown>;
+
+// Runs the reconciler with a real retry delay, from a second copy of the
+// handlers; the other tests retry at once. runExclusive stands in for the lock.
+async function reconcilerWithRetryDelay(runExclusive: (pass: Pass) => Promise<unknown>, context?: { getRemainingTimeInMillis: () => number }) {
   vi.resetModules();
   vi.stubEnv("RECONCILE_RETRY_SECONDS", "30");
   const lock = await import("../src/lock.ts");
-  const waiting = await import("../src/index.ts");
+  Object.assign(lock.ReconcileLock.prototype, { runExclusive: ({ pass }: { pass: Pass }) => runExclusive(pass) });
+  const handlers = await import("../src/index.ts");
+  const result = await handlers.reconciler(undefined, context);
+  vi.unstubAllEnvs();
+  return result;
+}
 
+test("a request near the end of an invocation does not retry a failed launch early", async () => {
+  queuedRow(557, ["ec2"]);
+  githubJob("example-org/app", 557);
+  ghRoutes["DELETE /orgs/example-org/actions/runners/1001"] = { status: 204 };
+  ec2Handler = ec2With({ fleet: "no-capacity" });
+  // Too little time is left to wait for the retry, so each pass returns, and a request starts another.
+  await reconcilerWithRetryDelay(
+    async (pass) => {
+      await pass(async () => false);
+      return pass(async () => false);
+    },
+    { getRemainingTimeInMillis: () => 140_000 },
+  );
+  expect(table.get(557)?.launchFailures).toBe(1);
+});
+
+test("a job queued while the reconciler waits to retry another launch gets its runner before that retry", async () => {
   queuedRow(557, ["ec2", "cpu=8"]);
   githubJob("example-org/app", 557);
   githubJob("example-org/app", 558);
@@ -763,12 +788,7 @@ test("a job queued while the reconciler waits to retry another launch gets its r
     advanceClock(30_000);
     return false;
   };
-  Object.assign(lock.ReconcileLock.prototype, {
-    runExclusive: async ({ pass }: { pass: (take: typeof takeRequest) => Promise<unknown> }) => pass(takeRequest),
-  });
-
-  const result = await waiting.reconciler();
-  vi.unstubAllEnvs();
+  const result = await reconcilerWithRetryDelay((pass) => pass(takeRequest));
   expect(result?.outcomes).toEqual({ 557: "launched" });
   expect(polls).toBe(2);
   expect(launchedFor()).toEqual([["ec2"], ["ec2", "cpu=8"]]);

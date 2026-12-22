@@ -109,10 +109,13 @@ export async function reconciler(event?: unknown, context?: Pick<Context, "getRe
     });
   }
 
+  // Kept for the whole invocation, so a pass that a request starts still
+  // leaves failed jobs alone until their retry time.
+  const retries = new Map<number, Retry>();
   const result = await lock.runExclusive({
     holder: randomUUID(),
     holdUntil: Date.now() + remaining() + LOCK_MARGIN_MS,
-    pass: (takeRequest) => reconcileUntilLaunched(config, context, remaining, takeRequest),
+    pass: (takeRequest) => reconcileUntilLaunched(config, context, remaining, takeRequest, retries),
     canRunAgain: () => remaining() > LAUNCH_TIME_BUDGET_MS,
   });
   if (!result) log("another reconcile holds the lock; it will run a pass for this request");
@@ -168,7 +171,7 @@ async function backfillQueuedJobs(config: ReconcilerConfig): Promise<void> {
 }
 
 // A job whose last attempt did not settle it: the attempt's outcome, how many
-// attempts in a row ended that way, and when to try again (milliseconds since
+// attempts in a row count toward the same limit, and when to try again (milliseconds since
 // the epoch, or Infinity to leave the job to the next reconcile).
 type Retry = { outcome: LaunchOutcome; attempts: number; at: number };
 
@@ -181,7 +184,10 @@ type Retry = { outcome: LaunchOutcome; attempts: number; at: number };
 // NOT_FOUND_GRACE_MS, since GitHub usually shows it within seconds.
 function nextRetry(config: ReconcilerConfig, outcome: LaunchOutcome, previous: Retry | undefined): Retry | undefined {
   const launchRetryMs = config.RECONCILE_RETRY_SECONDS * 1000;
-  const attempts = previous?.outcome === outcome ? previous.attempts + 1 : 1;
+  // Both kinds of launch failure count toward one limit. Lookups of a job
+  // GitHub does not show yet have their own.
+  const sameLimit = (previous?.outcome === "not visible yet") === (outcome === "not visible yet");
+  const attempts = previous && sameLimit ? previous.attempts + 1 : 1;
   if (outcome === "not visible yet") {
     const delayMs = Math.min(NOT_VISIBLE_RETRY_MS, launchRetryMs);
     return { outcome, attempts, at: attempts < MAX_NOT_VISIBLE_PASSES ? Date.now() + delayMs : Infinity };
@@ -205,8 +211,8 @@ async function reconcileUntilLaunched(
   context: Pick<Context, "getRemainingTimeInMillis"> | undefined,
   remaining: () => number,
   takeRequest: () => Promise<boolean>,
+  retries: Map<number, Retry>,
 ): Promise<PassResult> {
-  const retries = new Map<number, Retry>();
   for (;;) {
     const result = await reconcilePass(config, context, retries);
     const retryAt = Math.min(...Object.keys(result.outcomes).map((jobId) => retries.get(Number(jobId))?.at ?? Infinity));
