@@ -262,7 +262,11 @@ async function reconcilePass(
     const jobId = parseRunnerName(config.RUNNER_PREFIX, name)?.jobId;
     if (jobId !== undefined) unreachableByJob.set(jobId, (unreachableByJob.get(jobId) ?? 0) + 1);
   }
-  const { uncovered, spare } = matchJobs(queued, available);
+  // A job at its runner limit gets no launch, so it is matched last. Matched
+  // earlier, it could take the runner of a newer job, which would then launch
+  // another one. matchJobs never takes a runner away from a job it covered.
+  const atLimit = (job: QueuedJob) => job.idleRunners + (unreachableByJob.get(job.jobId) ?? 0) >= MAX_IDLE_RUNNERS;
+  const { uncovered, spare } = matchJobs([...queued.filter((j) => !atLimit(j)), ...queued.filter(atLimit)], available);
 
   const outcomes: Record<string, LaunchOutcome> = {};
   // Each job's errors stay with that job, so one failure never ends the

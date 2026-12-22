@@ -117,7 +117,8 @@ export function idleRunners(snapshot: PoolSnapshot): { available: IdleRunner[]; 
 
 // Pairs queued jobs with available runners so that as many jobs as possible
 // have a runner they can run on. Returns the jobs left without one, which need
-// a launch, and the runners left without a job. Uses Kuhn's augmenting-path
+// a launch, and the runners left without a job. When there are too few runners,
+// jobs earlier in the list are covered first. Uses Kuhn's augmenting-path
 // algorithm for maximum bipartite matching, which is fast for the tens of jobs
 // and runners involved here.
 export function matchJobs<J extends { labels: string[] }, R extends { labels: string[] }>(
