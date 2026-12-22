@@ -872,7 +872,7 @@ Resources:
     Properties:
       AlarmName: !Sub ${AWS::StackName}-microvm-fallbacks
       AlarmDescription: >-
-        Several MicroVM launches failed, and the reconciler launched EC2 runners,
+        Several MicroVM launches failed, and the reconciler tried EC2 runners,
         which start more slowly, in their place. Read "MicroVM launch failed" in
         /aws/lambda/<stack>-reconciler for the reason, such as a full MicroVM
         memory quota or an image that has not finished building.

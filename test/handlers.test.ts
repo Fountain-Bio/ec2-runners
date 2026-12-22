@@ -775,6 +775,17 @@ async function reconcilerWithRetryDelay(runExclusive: (pass: Pass) => Promise<un
   return result;
 }
 
+test("launch failures and GitHub errors count toward one limit of attempts", async () => {
+  queuedRow(557, ["ec2"]);
+  const found = { body: { id: 557, status: "queued", labels: ["ec2"], html_url: "https://github.com/example-org/app/runs/557" } };
+  const forbidden = { status: 403, body: { message: "Resource not accessible by integration" } };
+  ghRoutes["GET /repos/example-org/app/actions/jobs/557"] = Array.from({ length: 10 }, () => [found, forbidden]).flat();
+  ghRoutes["DELETE /orgs/example-org/actions/runners/1001"] = { status: 204 };
+  ec2Handler = ec2With({ fleet: "no-capacity" });
+  await reconciler();
+  expect(ghCalls.filter((c) => c.key === "GET /repos/example-org/app/actions/jobs/557")).toHaveLength(6);
+});
+
 test("a request near the end of an invocation does not retry a failed launch early", async () => {
   queuedRow(557, ["ec2"]);
   githubJob("example-org/app", 557);
@@ -1283,6 +1294,22 @@ test("janitor terminates idle MicroVM runners and removes registrations whose Mi
   expect(table.get(2)?.idleRunners).toBe(1);
   expect(result.removedRunners.sort()).toEqual([idle, ended].sort());
   expect(awsCalls.filter((c) => c.name === "GetMicrovmCommand").map((c) => c.input.microvmIdentifier)).not.toContain("microvm-busy");
+});
+
+test("janitor terminates each idle MicroVM before it deletes the next registration", async () => {
+  // Only the registration links to a MicroVM, so stopping between the two steps must strand one MicroVM at most.
+  const runners = [1, 2].map((id) => registration(id, runnerName(PREFIX, id, Date.now() - 30 * 60_000), ["microvm", `microvm-id=microvm-${id}`]));
+  ghRoutes["GET /orgs/example-org/actions/runners"] = { body: { total_count: 2, runners } };
+  const running = { state: "RUNNING", startedMinutesAgo: 30 };
+  const working = microvmsWith({ microvms: { "microvm-1": running, "microvm-2": running } });
+  const deletedBefore: number[] = [];
+  microvmHandler = (name, input) => {
+    if (name === "TerminateMicrovmCommand") deletedBefore.push(ghCalls.filter((c) => c.key.startsWith("DELETE ")).length);
+    return working(name, input);
+  };
+  for (const id of [1, 2]) ghRoutes[`DELETE /orgs/example-org/actions/runners/${id}`] = { status: 204 };
+  await janitor();
+  expect(deletedBefore).toEqual([1, 2]);
 });
 
 test("janitor alerts once when the MicroVM image build fails", async () => {
