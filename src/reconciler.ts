@@ -409,6 +409,7 @@ async function launchForJob(config: ReconcilerConfig, gh: GitHubClient, job: Que
       await launchMicrovmForJob(config, gh, job);
       return;
     } catch (err) {
+      // MicrovmFallbackMetric in template.yaml counts lines with this message.
       log("MicroVM launch failed, launching an EC2 runner instead", { jobId: job.jobId, repo: job.repo, error: errorMessage(err) });
     }
     spec = { ...spec, image: config.MICROVM_FALLBACK_IMAGE };

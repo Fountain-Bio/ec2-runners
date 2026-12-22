@@ -852,6 +852,39 @@ Resources:
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
+  # Counts MicroVM jobs that got an EC2 runner because no MicroVM launched. The
+  # jobs still run, so this alarm is the only sign that MicroVMs stopped working.
+  MicrovmFallbackMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ReconcilerLogs
+      FilterPattern: '{ $.msg = "MicroVM launch failed, launching an EC2 runner instead" }'
+      MetricTransformations:
+        - MetricNamespace: !Sub EC2Runners/${AWS::StackName}
+          MetricName: MicrovmFallbacks
+          MetricValue: "1"
+          DefaultValue: 0
+
+  MicrovmFallbackAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-microvm-fallbacks
+      AlarmDescription: >-
+        Several MicroVM launches failed, and their jobs got EC2 runners, which
+        start more slowly. Read "MicroVM launch failed" in
+        /aws/lambda/<stack>-reconciler for the reason, such as a full MicroVM
+        memory quota or an image that has not finished building.
+      Namespace: !Sub EC2Runners/${AWS::StackName}
+      MetricName: MicrovmFallbacks
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
 Outputs:
   WebhookUrl:
     Description: Set this as the GitHub App webhook URL.
