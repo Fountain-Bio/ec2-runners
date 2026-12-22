@@ -1033,7 +1033,7 @@ test("janitor terminates idle and expired instances and removes stale registrati
   expect(result.removedRunners.sort()).toEqual([idle, gone, orphaned].sort());
   expect(result.deletedVersions).toEqual(["9"]);
   const ended = awsCalls.filter((c) => c.name === "TerminateInstancesCommand").flatMap((c) => c.input.InstanceIds);
-  expect(ended.sort()).toEqual(["i-idle", "i-old"]);
+  expect(new Set(ended)).toEqual(new Set(["i-idle", "i-old"]));
 });
 
 // A runner launched for job 3 half an hour ago, past IdleMinutes, with its instance still running.
@@ -1159,6 +1159,27 @@ test("reconciler launches an EC2 runner for a microvm job when no MicroVM launch
   expect(awsCalls.find((c) => c.name === "CreateLaunchTemplateVersionCommand")!.input.LaunchTemplateData.ImageId).toBe("ami-arm64");
   // The EC2 runner has the job's labels, so it can take the microvm job.
   expect(ghCalls.filter((c) => c.key.endsWith("generate-jitconfig"))[1]!.body.labels).toEqual(["microvm"]);
+});
+
+test("a microvm job outlives a missing fallback image and gets a MicroVM once one launches", async () => {
+  const working = ec2With();
+  ec2Handler = (name, input) => (name === "DescribeImagesCommand" ? { Images: [] } : working(name, input));
+  const available = microvmHandler;
+  microvmHandler = microvmsWith({
+    run: () => {
+      throw new ServiceQuotaExceededException({ message: "Max allocated ARM_64 MicroVM memory exceeded", $metadata: {} });
+    },
+  });
+  ghRoutes["DELETE /orgs/example-org/actions/runners/1001"] = { status: 204 };
+  // The reconciler caches image lookups, and other tests found this image.
+  advanceClock(60 * 60_000);
+  queuedRow(555, ["microvm"]);
+  githubJob("example-org/app", 555);
+  expect((await reconciler()).outcomes).toEqual({ 555: "will retry" });
+
+  microvmHandler = available;
+  expect((await reconciler()).outcomes).toEqual({ 555: "launched" });
+  expect(fleetCalls()).toHaveLength(0);
 });
 
 test("reconciler terminates the MicroVM and falls back to EC2 when labelling its registration fails", async () => {

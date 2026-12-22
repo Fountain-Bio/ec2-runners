@@ -445,7 +445,15 @@ async function launchForJob(config: ReconcilerConfig, gh: GitHubClient, job: Que
       // MicrovmFallbackMetric in template.yaml counts lines with this message.
       log("MicroVM launch failed, launching an EC2 runner instead", { jobId: job.jobId, repo: job.repo, error: errorMessage(err) });
     }
-    spec = { ...spec, image: config.MICROVM_FALLBACK_IMAGE };
+    spec = { ...spec, image: config.MICROVM_FALLBACK_IMAGE, cpuBaselineFamily: config.CPU_BASELINE_FAMILY || undefined };
+    await launchEc2ForJob(config, gh, job, spec).catch((err) => {
+      // The job's labels are valid, so a fallback image or instance type that
+      // does not exist is the deployment's fault. A plain error keeps the job
+      // queued for the next try, which may get a MicroVM.
+      if (!(err instanceof JobConfigError)) throw err;
+      throw new Error(`The EC2 fallback for MicroVM jobs cannot launch; check the stack's MicrovmFallbackImage parameter. ${err.message}`);
+    });
+    return;
   }
   await launchEc2ForJob(config, gh, job, { ...spec, cpuBaselineFamily: config.CPU_BASELINE_FAMILY || undefined });
 }
