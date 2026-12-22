@@ -10,7 +10,7 @@ import { DynamoDBDocumentClient, GetCommand, PutCommand } from "@aws-sdk/lib-dyn
 import { JobStore } from "../../src/jobs.ts";
 import { ReconcileLock } from "../../src/lock.ts";
 
-const IMAGE = "amazon/dynamodb-local:3.3.1";
+const IMAGE = "amazon/dynamodb-local:3.3.2";
 const TABLE = "ec2-runners-jobs";
 
 let containerId = "";
