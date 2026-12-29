@@ -38,7 +38,7 @@ jobs:
 
       # Installs vp and Node.js 24, the Lambda runtime's version. vp provides
       # bun at the version in package.json's packageManager field.
-      - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
         with:
           node-version: "24"
           cache: true
