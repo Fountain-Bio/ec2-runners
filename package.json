@@ -13,14 +13,14 @@
     "lint:template": "uvx cfn-lint@1.64.0 template.yaml --ignore-checks W3002 --regions us-west-2"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "3.1195.0",
-    "@aws-sdk/client-ec2": "3.1195.0",
-    "@aws-sdk/client-lambda": "3.1195.0",
-    "@aws-sdk/client-lambda-microvms": "3.1195.0",
-    "@aws-sdk/client-s3": "3.1195.0",
-    "@aws-sdk/client-secrets-manager": "3.1195.0",
-    "@aws-sdk/client-sns": "3.1195.0",
-    "@aws-sdk/lib-dynamodb": "3.1195.0",
+    "@aws-sdk/client-dynamodb": "3.1197.0",
+    "@aws-sdk/client-ec2": "3.1197.0",
+    "@aws-sdk/client-lambda": "3.1197.0",
+    "@aws-sdk/client-lambda-microvms": "3.1197.0",
+    "@aws-sdk/client-s3": "3.1197.0",
+    "@aws-sdk/client-secrets-manager": "3.1197.0",
+    "@aws-sdk/client-sns": "3.1197.0",
+    "@aws-sdk/lib-dynamodb": "3.1197.0",
     "@octokit/auth-app": "8.3.1",
     "@octokit/plugin-retry": "8.1.1",
     "@octokit/plugin-throttling": "11.0.5",
@@ -34,7 +34,7 @@
     "@octokit/openapi-webhooks-types": "12.2.1",
     "@types/aws-lambda": "8.10.166",
     "@types/node": "24.19.5",
-    "vite-plus": "1.11.1"
+    "vite-plus": "1.12.0"
   },
   "packageManager": "bun@1.5.0"
 }
